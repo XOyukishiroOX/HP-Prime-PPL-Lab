@@ -1,0 +1,17 @@
+#pragma mode( separator(.,;) integer(h32) )
+
+// ShowPicture(1) = PNG, ShowPicture(2) = JPEG. Esc to return.
+EXPORT ShowPicture(idx)
+BEGIN
+  LOCAL pics,old:=G8,sz;
+  pics:=AFiles("pics.pak");
+  IF idx<>1 AND idx<>2 THEN RETURN {}; END;
+  G8:=pics(idx);
+  sz:={GROBW_P(G8),GROBH_P(G8)};
+  BLIT_P(G0,0,0,G8);
+  REPEAT
+    WAIT(0.03);
+  UNTIL GETKEY()==4;
+  G8:=old;
+  RETURN sz;
+END;

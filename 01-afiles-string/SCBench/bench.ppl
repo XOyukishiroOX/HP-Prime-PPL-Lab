@@ -1,0 +1,306 @@
+// SCBench: A = original, B = optimized. Elapsed time in ms.
+brData,brPad,brTask,brArg,brFile,brStep,brRows; brLog,brFails,brZero;
+
+brRaw(n)
+BEGIN
+ LOCAL p,b;
+ FOR p FROM 0 TO n-1 STEP 4096 DO
+  b:=AFilesB("raw.bin",p,4096);
+ END;
+ RETURN b;
+END;
+
+brConvert(n)
+BEGIN
+ LOCAL p,b,t,j,wp:=1;
+ t:=brPad(1,n/2);
+ FOR p FROM 0 TO n-1 STEP 4096 DO
+  b:=AFilesB("raw.bin",p,4096);
+  FOR j FROM 1 TO 4095 STEP 2 DO
+   t(wp):=CHAR(b(j)+256*b(j+1));
+   wp:=wp+1;
+  END;
+ END;
+ RETURN t;
+END;
+
+brCopy(s,k,how)
+BEGIN
+ LOCAL t,p,aliasCopy;
+ IF how==0 THEN
+  t:="";
+  FOR p FROM 1 TO 8192 STEP k DO
+   t:=t+s(p,k);
+  END;
+ ELSE
+  t:=brPad(1,8192);
+  IF how==1 THEN
+   FOR p FROM 1 TO 8192 STEP k DO
+    t(p):=s(p,k);
+   END;
+  ELSE
+   FOR p FROM 1 TO 8192 STEP k DO
+    aliasCopy:=t;
+    t(p):=s(p,k);
+   END;
+   IF aliasCopy[8192]==s[8192] THEN RETURN ""; END;
+  END;
+ END;
+ RETURN t;
+END;
+
+brCall(fast)
+BEGIN
+ CASE
+  IF brTask==1 THEN
+   IF fast THEN RETURN AFiles(brFile); END;
+   RETURN brRaw(brArg);
+  END;
+  IF brTask==2 THEN
+   IF fast THEN RETURN AFiles(brFile); END;
+   RETURN brConvert(brArg);
+  END;
+  IF brTask==3 THEN RETURN brCopy(brData,brArg,fast); END;
+  IF brTask==4 THEN RETURN brCopy(brData,brArg,2-fast); END;
+  IF brTask==5 THEN
+   IF fast THEN RETURN fxLoad(); END;
+   sc_ready:=0; sc_load(); RETURN sc_ready;
+  END;
+  DEFAULT
+   IF fast THEN RETURN fxQuery(brArg); END;
+   RETURN sc_query(brArg);
+ END;
+END;
+
+// Compare every unit, including embedded zeros. Never use text equality for binary.
+brCheck()
+BEGIN
+ LOCAL a,b,i,k,n,p,part,vals;
+ brStep:="B verify";
+ b:=brCall(1);
+ brStep:="A verify";
+ a:=brCall(0);
+ brStep:="Compare";
+ IF brTask==1 THEN
+  IF DIM(b)<>brArg/2 OR SIZE(a)<>4096 THEN RETURN 0; END;
+  FOR p FROM 0 TO brArg-1 STEP 4096 DO
+   part:=AFilesB("raw.bin",p,4096);
+   IF SIZE(part)<>4096 THEN RETURN 0; END;
+   vals:=ASC(b(p/2+1,2048));
+   IF SIZE(vals)<>2048 THEN RETURN 0; END;
+   FOR i FROM 1 TO 2048 DO
+    IF vals(i)<>part(i*2-1)+part(i*2)*256 THEN RETURN 0; END;
+   END;
+  END;
+  RETURN 1;
+ END;
+ IF brTask<5 THEN
+  IF DIM(a)<>8192 OR DIM(b)<>8192 THEN brStep:="length "+DIM(a)+"/"+DIM(b); RETURN 0; END;
+  FOR i FROM 1 TO 8192 DO
+   IF a[i]<>brData[i] OR b[i]<>brData[i] THEN brStep:="unit "+i; RETURN 0; END;
+  END;
+  RETURN 1;
+ END;
+ IF brTask==5 THEN RETURN a==1 AND b==1; END;
+ n:=SIZE(a(1));
+ IF brArg=="zhong hua ren min gong he guo" THEN
+  IF n==0 THEN RETURN 0; END;
+  IF a(1,1)<>"中华人民共和国" THEN RETURN 0; END;
+ END;
+ IF SIZE(b(1))<>n OR SIZE(a(2))<>n OR SIZE(b(2))<>n OR fxN<>n THEN RETURN 0; END;
+ FOR i FROM 1 TO n DO
+  part:=fxItem(i);
+  IF a(1,i)<>b(1,i) OR a(2,i)<>b(2,i) OR a(1,i)<>part(1) OR a(2,i)<>part(2) THEN RETURN 0; END;
+ END;
+ RETURN 1;
+END;
+
+// Calibration is excluded. Keep total ticks and iteration count for all six batches.
+brBatch(fast,reps)
+BEGIN
+ LOCAL t,i,r;
+ t:=TICKS;
+ FOR i FROM 1 TO reps DO
+  r:=brCall(fast);
+ END;
+ RETURN TICKS-t;
+END;
+
+brCount(fast)
+BEGIN
+ LOCAL n:=1,t;
+ REPEAT
+  t:=brBatch(fast,n);
+  IF t>=24 OR n>=128 THEN BREAK; END;
+  n:=n*2;
+ UNTIL 0;
+ RETURN MAX(1,MIN(512,CEILING(100*n/MAX(1,t))));
+END;
+
+brMeasure()
+BEGIN
+ LOCAL a:={},b:={},na,nb,i,ta,tb,res;
+ IF brCheck()==0 THEN RETURN {}; END;
+ TEXTOUT_P("预热",155,102,3,#246F74);
+ brStep:="A calibration";
+ na:=brCount(0);
+ brStep:="B calibration";
+ nb:=brCount(1);
+ FOR i FROM 1 TO 3 DO
+  RECT_P(195,100,310,125,#FFFFFF,#FFFFFF);
+  TEXTOUT_P("第 "+i+" 轮",202,102,3,#246F74);
+  brStep:="run "+i;
+  IF i==2 THEN
+   tb:=brBatch(1,nb); ta:=brBatch(0,na);
+  ELSE
+   ta:=brBatch(0,na); tb:=brBatch(1,nb);
+  END;
+  IF ta<=0 OR tb<=0 THEN brStep:="timer"; RETURN {}; END;
+  a(0):=ta; b(0):=tb;
+ END;
+ brStep:="median";
+ res:=STRING(na)+";"+a(1)+";"+a(2)+";"+a(3)+";"+nb+";"+b(1)+";"+b(2)+";"+b(3);
+ a:=SORT(a); b:=SORT(b);
+ RETURN {a(2)/na,b(2)/nb,res};
+END;
+brNum(v)
+BEGIN
+ IF v>=100 THEN RETURN STRING(ROUND(v,1)); END;
+ IF v>=1 THEN RETURN STRING(ROUND(v,2)); END;
+ RETURN STRING(ROUND(v,3));
+END;
+
+brTitle(titleText)
+BEGIN
+ RECT_P();
+ RECT_P(0,0,319,30,#143553,#143553);
+ TEXTOUT_P(titleText,8,6,3,#FFFFFF);
+END;
+
+brOne(task,argB,lblB,fname,nb)
+BEGIN
+ LOCAL a,b,r,idx:=SIZE(brRows)+1;
+ brTask:=task; brArg:=argB; brFile:=fname;
+ brTitle("SCBench 1.0    /    "+idx+" of 20");
+ TEXTOUT_P(lblB,14,58,6,#143553);
+ TEXTOUT_P("数据校验",15,102,3,#246F74);
+ TEXTOUT_P("已完成 "+(idx-1)+" 项    失败 "+brFails,15,154,2,#143553);
+ RECT_P(15,184,304,191,#E0E8EF,#E0E8EF);
+ RECT_P(15,184,15+IP(289*(idx-1)/20),191,#008676,#008676);
+ TEXTOUT_P("Esc 在本项结束后停止",15,208,2,#435F70);
+ IFERR r:=brMeasure(); THEN r:={}; brStep:="ERR "+brStep; END;
+ IF SIZE(r)==0 THEN
+  brFails:=brFails+1;
+  brRows(0):={lblB,brStep};
+  brLog:=brLog+lblB+";FAIL;"+brStep+CHAR(10);
+ ELSE
+  a:=r(1); b:=r(2);
+  brRows(0):={lblB,a,b,a/b,nb};
+  brLog:=brLog+lblB+";OK;"+nb+";"+r(3)+CHAR(10);
+ END;
+ RETURN GETKEY()<>4;
+END;
+
+brResults(saved)
+BEGIN
+ LOCAL page:=1,np:=CEILING(SIZE(brRows)/5),modeRate:=0,r,j,k,y;
+ LOCAL titles:={"读入与初始化","16 KiB 分块复制","候选查询","更多查询"};
+ LOCAL notes:={"A 字节列表   B 原生 String","A 拼接或保留引用   B 块覆写","A 原引擎   B 新引擎   完整候选","A 原引擎   B 新引擎   完整候选"};
+ LOCAL sa,sb;
+ REPEAT
+  brTitle("SCBench    "+titles(page)+"    "+page+"/"+np);
+  TEXTOUT_P(notes(page),7,34,2,#315269);
+  RECT_P(0,54,319,73,#E2EFF6,#E2EFF6);
+  TEXTOUT_P("项目",7,55,2,#143553);
+  sa:="A ms"; sb:="B ms";
+  IF modeRate AND page<3 THEN sa:="A MB/s"; sb:="B MB/s"; END;
+  TEXTOUT_P(sa,104,55,2,#143553);
+  TEXTOUT_P(sb,178,55,2,#143553);
+  TEXTOUT_P("倍数",253,55,2,#143553);
+  FOR j FROM 1 TO 5 DO
+   k:=5*(page-1)+j;
+   IF k<=SIZE(brRows) THEN
+    y:=54+j*23;
+    r:=brRows(k);
+    TEXTOUT_P(r(1),7,y,2,#143553);
+    IF SIZE(r)==2 THEN
+     TEXTOUT_P("FAIL "+r(2),105,y,2,#B33428);
+    ELSE
+     IF modeRate AND page<3 THEN
+      sa:="-"; sb:="-";
+      IF r(5) THEN sa:=brNum(r(5)/1000/r(2)); sb:=brNum(r(5)/1000/r(3)); END;
+     ELSE
+      sa:=brNum(r(2)); sb:=brNum(r(3));
+     END;
+     TEXTOUT_P(sa,104,y,2,#143553);
+     TEXTOUT_P(sb,178,y,2,#143553);
+     TEXTOUT_P(brNum(r(4))+"x",253,y,2,#007766);
+    END;
+   END;
+  END;
+  IF page==2 THEN
+   TEXTOUT_P(brZero+"    (预期 8 单元)",7,194,2,#315269);
+  ELSE
+   TEXTOUT_P("通过 "+(SIZE(brRows)-brFails)+"/"+SIZE(brRows)+"     "+saved,7,194,2,#315269);
+  END;
+  RECT_P(0,217,319,239,#143553,#143553);
+  TEXTOUT_P("左右翻页   Enter 切换单位   Esc 退出",7,219,2,#FFFFFF);
+  REPEAT
+   WAIT(0.03); k:=GETKEY();
+  UNTIL k==4 OR k==7 OR k==8 OR k==30;
+  IF k==7 THEN page:=1+((page+np-2) MOD np); END;
+  IF k==8 THEN page:=1+(page MOD np); END;
+  IF k==30 THEN modeRate:=1-modeRate; END;
+ UNTIL k==4;
+END;
+
+brAll()
+BEGIN
+ LOCAL i,pys,labels;
+ brData:=AFiles("raw.s");
+ brPad:=AFiles("han.s");
+ // Independent NUL probe. Never count truncated concatenation as a speedup.
+ brZero:="ab....cd";
+ brZero(3):=brData(1,4);
+ brZero:="NUL   + "+DIM("ab"+brData(1,4)+"cd")+"    写 "+DIM(brZero);
+ IF brOne(1,16384,"Read16K","raw.s",16384)==0 THEN RETURN; END;
+ IF brOne(1,32768,"Read32K","m32.s",32768)==0 THEN RETURN; END;
+ IF brOne(1,65536,"Read64K","m64.s",65536)==0 THEN RETURN; END;
+ IF brOne(2,16384,"ToStr16K","raw.s",16384)==0 THEN RETURN; END;
+ IF brOne(5,0,"Load","",0)==0 THEN RETURN; END;
+ // Same sample for both copy paths. Replace the only NUL before concatenating.
+ brData(1):="好";
+ IF brOne(3,4,"k4","",16384)==0 THEN RETURN; END;
+ IF brOne(3,16,"k16","",16384)==0 THEN RETURN; END;
+ IF brOne(3,64,"k64","",16384)==0 THEN RETURN; END;
+ IF brOne(3,256,"k256","",16384)==0 THEN RETURN; END;
+ IF brOne(4,64,"Shared64","",16384)==0 THEN RETURN; END;
+ pys:={"ni","zh","nihao","zhongg","zhongguo","shi","z","zhong guo","zhong hua ren min gong he guo","zuo"};
+ labels:={"ni","zh","nihao","zhongg","zhongguo","shi","z","zhong guo","PRC-7","zuo"};
+ FOR i FROM 1 TO SIZE(pys) DO
+  IF brOne(6,pys(i),labels(i),"",0)==0 THEN RETURN; END;
+ END;
+END;
+
+START()
+BEGIN
+ LOCAL saved:="SCLOG.s 已保存",keyCode;
+ brTitle("SCBench 1.0    /    HP Prime");
+ TEXTOUT_P("输入法与字符串测速",12,47,5,#143553);
+ TEXTOUT_P("01    AFilesB 与 AFiles",13,88,3,#246F74);
+ TEXTOUT_P("02    字符串拼接与块覆写",13,114,3,#246F74);
+ TEXTOUT_P("03    SuperChinese 完整候选",13,140,3,#246F74);
+ TEXTOUT_P("20 项   每项三轮取中位数",13,176,2,#315269);
+ TEXTOUT_P("Enter 开始     Esc 退出",13,208,3,#143553);
+ REPEAT
+  WAIT(0.03); keyCode:=GETKEY();
+ UNTIL keyCode==4 OR keyCode==30;
+ IF keyCode==4 THEN RETURN; END;
+ brRows:={}; brFails:=0;
+ brLog:="name;status;bytes;na;a1;a2;a3;nb;b1;b2;b3"+CHAR(10);
+ brAll();
+ IFERR AFiles("SCLOG.s"):=brLog; THEN saved:="日志未保存"; END;
+ brResults(saved);
+ brData:=""; brPad:=""; fxKeys:=""; fxMeta:=""; fxHan:=""; fxPage:=""; fxPid:=0;
+ fxClear(); sc_ready:=0; sc_syl:={}; sc_cidx:={};
+END;

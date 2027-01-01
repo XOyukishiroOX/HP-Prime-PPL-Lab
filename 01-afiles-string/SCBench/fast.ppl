@@ -1,0 +1,152 @@
+// SuperChinese fast engine. 2026-12-31, GPL-3.0. All string positions are 1-based.
+fxKeys,fxMeta,fxHan,fxPage,fxPid;
+fxBuf,fxN,fxCounts,fxLens,fxTail;
+
+fxLoad()
+BEGIN
+ fxPid:=0; fxPage:="";
+ fxKeys:=AFiles("keys.s");
+ fxMeta:=AFiles("meta.s");
+ fxHan:=AFiles("han.s");
+ RETURN DIM(fxKeys)==3409 AND DIM(fxMeta)==3409 AND DIM(fxHan)==13021;
+END;
+
+fxId(s)
+BEGIN
+ LOCAL p;
+ IF DIM(s)<1 OR DIM(s)>6 THEN RETURN 0; END;
+ p:=INSTRING(fxKeys,"|"+LEFT(s+"      ",6));
+ IF p==0 THEN RETURN 0; END;
+ RETURN (p+6)/7;
+END;
+
+// Seven segments suffice. In spaced mode validate even tokens after position 7.
+fxParse(s)
+BEGIN
+ LOCAL p:=1,n:=DIM(s),q,k,idx,z:=0,acc:=0;
+ LOCAL ids:={0,0,0,0,0,0,0},sp:=INSTRING(s," ");
+ WHILE p<=n DO
+  IF sp THEN
+   IF s[p]==32 THEN p:=p+1; CONTINUE; END;
+   q:=p;
+   WHILE q<=n DO
+    IF s[q]==32 THEN BREAK; END;
+    q:=q+1;
+   END;
+   k:=q-p;
+   idx:=fxId(s(p,k));
+   IF idx==0 OR idx>399 THEN RETURN {}; END;
+  ELSE
+   k:=MIN(6,n-p+1);
+   REPEAT
+    idx:=fxId(s(p,k));
+    IF idx OR k==1 THEN BREAK; END;
+    k:=k-1;
+   UNTIL 0;
+   IF idx==0 THEN BREAK; END;
+  END;
+  IF z<7 THEN
+   z:=z+1; ids(z):=idx; acc:=acc+k; fxLens(z):=acc;
+  END;
+  IF z==7 AND sp==0 THEN BREAK; END;
+  p:=p+k;
+ END;
+ IF z==0 THEN RETURN {}; END;
+ RETURN {ids,z};
+END;
+
+fxClear()
+BEGIN
+ fxN:=0; fxBuf:="";
+ fxCounts:={0,0,0,0,0,0,0};
+ fxLens:={0,0,0,0,0,0,0};
+END;
+
+// Filter longer words, then copy the entire two-syllable run and character tail.
+fxFind(s)
+BEGIN
+ LOCAL parts,ids,n,h,cp,nc,pid,pos;
+ LOCAL ncodes,match,base,first,last,width,at,k;
+ LOCAL buf,wp:=1,j,l,sid,off,good;
+ fxClear();
+ parts:=fxParse(s);
+ IF SIZE(parts)==0 THEN RETURN 0; END;
+ ids:=parts(1); n:=parts(2);
+ h:=7*(ids(1)-1);
+ cp:=fxMeta[h+3]; nc:=fxMeta[h+4]; ncodes:=fxMeta[h+7];
+ first:=1; last:=1;
+ IF n>=2 AND ncodes THEN
+  pid:=fxMeta[h+5]; pos:=fxMeta[h+6];
+  IF pid<>fxPid THEN
+   fxPid:=0;
+   fxPage:=AFiles("w"+STRING(pid)+".s");
+   fxPid:=pid;
+  END;
+  match:=INSTRING(fxPage(pos,ncodes),CHAR(1024+ids(2)));
+  IF match THEN
+   base:=pos+2*ncodes+1;
+   first:=base+fxPage[pos+ncodes+match-1];
+   last:=base+fxPage[pos+ncodes+match];
+  END;
+ END;
+ IF nc+last-first==0 THEN RETURN 0; END;
+ // A fresh slice supplies capacity. Do not assign another name to buf during writes.
+ buf:=fxHan(1,nc+last-first);
+ IF last>first THEN
+  width:=fxPage[first]; at:=first+1+width;
+  IF n>=3 THEN
+   WHILE at<last DO
+    l:=fxPage[at]; good:=(l<=n);
+    IF good THEN
+     FOR j FROM 3 TO l DO
+      sid:=fxPage[at+j-2]; off:=7*(ids(j)-1);
+      IF sid<fxMeta[off+1] OR sid>fxMeta[off+2] THEN good:=0; BREAK; END;
+     END;
+     IF good THEN
+      buf(wp):=fxPage(at+l-1,l);
+      wp:=wp+l; fxCounts(l):=fxCounts(l)+1; fxN:=fxN+1;
+     END;
+    END;
+    at:=at+2*l-1;
+   END;
+  END;
+  IF width THEN
+   buf(wp):=fxPage(first+1,width);
+   wp:=wp+width; fxCounts(2):=width/2; fxN:=fxN+width/2;
+  END;
+ END;
+ fxTail:=wp;
+ IF nc THEN
+  buf(wp):=fxHan(cp,nc);
+  fxCounts(1):=nc; fxN:=fxN+nc;
+ END;
+ fxBuf:=buf;
+ RETURN fxN;
+END;
+
+// Only draw visible items. Entries beyond the used prefix of fxBuf are ignored.
+fxItem(ix)
+BEGIN
+ LOCAL l,p:=1,c;
+ IF ix>fxN-fxCounts(1) THEN RETURN {fxBuf(fxTail+ix-fxN+fxCounts(1)-1,1),fxLens(1)}; END;
+ FOR l FROM 7 DOWNTO 2 DO
+  c:=fxCounts(l);
+  IF ix<=c THEN RETURN {fxBuf(p+(ix-1)*l,l),fxLens(l)}; END;
+  p:=p+c*l; ix:=ix-c;
+ END;
+ RETURN {"",0};
+END;
+
+// Fully materialized API for like-for-like tests and other callers.
+fxQuery(s)
+BEGIN
+ LOCAL words:={},lens:={},p:=1,l,i;
+ fxFind(s);
+ FOR l FROM 7 DOWNTO 1 DO
+  FOR i FROM 1 TO fxCounts(l) DO
+   words(0):=fxBuf(p,l); lens(0):=fxLens(l);
+   p:=p+l;
+  END;
+ END;
+ RETURN {words,lens};
+END;

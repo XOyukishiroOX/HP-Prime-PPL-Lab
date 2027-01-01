@@ -1,0 +1,9 @@
+#pragma mode( separator(.,;) integer(h32) )
+
+// demo.s contains 0x4E2D, 0x0000, 0xFFFF, 0x56FD.
+EXPORT ReadWords()
+BEGIN
+  LOCAL s;
+  s:=AFiles("demo.s");
+  RETURN {DIM(s),s[1],s[2],s[3],s[4]};
+END;

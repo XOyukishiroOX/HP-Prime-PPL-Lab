@@ -1,0 +1,20 @@
+#pragma mode( separator(.,;) integer(h32) )
+
+// Each four-item package has a distinct second word in each item.
+EXPORT ListOrder()
+BEGIN
+  LOCAL files,bag,item,i,j,ids,rows:={};
+  files:={"l0602.pak","l1602.pak","l0612.pak","l1612.pak"};
+  FOR i FROM 1 TO 4 DO
+    bag:=AFiles(files(i));
+    IF TYPE(bag)<>6 OR SIZE(bag)<>4 THEN RETURN {}; END;
+    ids:={};
+    FOR j FROM 1 TO 4 DO
+      item:=bag(j);
+      IF DIM(item)<>2048 THEN RETURN {}; END;
+      ids(0):=item[2];
+    END;
+    rows(0):=ids;
+  END;
+  RETURN rows;
+END;

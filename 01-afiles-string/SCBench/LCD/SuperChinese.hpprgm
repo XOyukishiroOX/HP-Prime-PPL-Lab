@@ -1,0 +1,1162 @@
+// 许可证：GNU GPL v3
+
+#pragma mode( separator(.,;) integer(h32) )
+
+// ===========================================================
+//  作者：LCD
+//    日期：2025-01-02
+//    名称：SuperChinese
+//    说明：面向 HP Prime 的中文拼音输入方案
+//  版本：v0.3.0
+//  讨论：https://www.hpcalc.org
+//  源码：https://github.com/lcd-xvii/super-chinese
+// ===========================================================
+
+// 函数树：
+
+// SuperChinese
+// ├── init
+// │   ├── init_vars
+// │   ├── init_key
+// │   ├── draw_vkb
+// │   │   ├── draw_keys
+// │   │   │   ├── draw_key
+// │   │   │   ├── draw_w_key
+// │   │   │   ├── draw_space_key
+// │   │   │   │   └── draw_key
+// │   │   │   └── draw_enter_key
+// │   │   │       └── draw_w_key
+// │   │   └── draw_lables
+// │   │       ├── get_char_label
+// │   │       ├── draw_char_label
+// │   │       ├── draw_func_label
+// │   │       └── draw_comma_period_label
+// │   ├── draw_column
+// │   ├── draw_dropdown
+// │   ├── show_vkb
+// │   │   └── show_caps_key
+// │   └── show_column
+// └── user_input
+//     ├── wait_vkb_mouse_event
+//     │   ├── handle_input_box → input_index_at   // 输入框：光标/选择
+//     │   ├── handle_vkb_input
+//     │   │   ├── press_key
+//     │   │   ├── add_pinyin_code → add_pinyin → update_pinyin
+//     │   │   ├── add_text_code → add_text
+//     │   │   ├── change_caps → update_mode / show_vkb
+//     │   │   ├── del_text → update_pinyin / update_text
+//     │   │   └── open_symb_dropdown
+//     │   └── handle_column_input
+//     │       ├── select_candidate → add_text / update_pinyin  // 选词（按索引）
+//     │       └── open_pinyin_dropdown
+//     └── wait_dropdown_mouse_event
+//         ├── change_symb_lock
+//         ├── handle_scroll → grid_cell_click
+//         ├── update_grid
+//         │   ├── draw_symb_grid
+//         │   └── draw_pinyin_grid
+//         └── close_dropdown
+//             ├── show_vkb → show_caps_key
+//             └── show_column
+//
+// update_pinyin（拼音变化，中文模式）
+// ├── update_input → draw_input_box  // 顶端输入框（文本+拼音+光标/选择）
+// ├── sc_query(py)                    // 嵌入式 Python → ch_chars / ch_lens
+// ├── show_column
+// └── update_grid（拼音下拉打开时）
+//
+// 输入框编辑：
+// ├── handle_input_box → input_index_at       // 点击定位 / 拖动选择
+// ├── add_pinyin / add_text → left_n / mid_n  // 光标处插入（有选择则替换）
+// └── del_text → del_range                    // 删选择 / 光标前字符
+//
+// 选词：select_candidate(idx)  // 空格或点击候选/下拉格；
+//   按 ch_lens[idx] 消费拼音前 clen 字符，剩余后缀保留继续匹配
+
+// 快捷键 KA_Dot
+// └── SuperChinese
+
+
+// 常量
+    // 硬件参数
+        SysWidth := 320, SysHeight := 240;
+    // end
+
+    // 逻辑值
+        True := 1, False := 0;
+    // end
+
+    // 字符标签
+        ELets  := "qwertyuiopasdfghjklzxcvbnm,.",
+        UELets := "QWERTYUIOPASDFGHJKLZXCVBNM,.",
+        CLets  := "QWERTYUIOPASDFGHJKLZXCVBNM，。";
+        EPuncs := "1234567890~!@#%'&*?()-_:; /",
+        CPuncs := "1234567890~！@#%“”*？（）-_：；/";
+        Symbs := {
+            "，。？！、：；—…·¥（）‘’“”『』〔〕【】〖〗《》「」〈〉",".@~-,:*?!_#/=+&^; %$()\\<>|[]\"{}-'",
+            "=+-*/×÷^<>≤≥≡≠≈±√π∵∴∷∫∮∂∑∏∝∞∂∇∆∈∉⊂⊃⊆⊇∩∪∅", "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩαβγδεζηθικλμνξοπρςτυφχψω",
+            "ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõöøùúûüýþÿ", "─│┌┐└┘├┤┬┴┼═║╔╗╚╝╠╣╦╩╬╱╲╳╭╮╯╰"
+        },
+        SymbPages := {"中文", "英文", "数学", "希腊", "拉丁", "制表"};
+        EFuncs := {"Del", "Symb", "中", "Space", "Enter"},
+        CFuncs := {"删除", "符", "Eng", "空格", "换行"};
+    // end
+
+    // 键盘尺寸
+        Radius := 3; // 圆角半径
+        VkbWidth := SysWidth, VkbHeight := 144;
+        KeyWidth := 25, WKeyWidth := 35, KeyHeight := 30;
+        SpWidth := (VkbWidth - 10 * KeyWidth) / 11, SpHeight := (VkbHeight - 4 * KeyHeight) / 4;
+    // end
+
+    // 候选栏尺寸
+        ClWidth := VkbWidth, ClHeight := 25;
+        ClChars := 5, ClCharSize := 6;
+        ClMaxC := 28;  // 输入框最多显示字符数
+        ClPadL := 6;   // 候选栏左侧边距（拼音显示已移至顶端输入框）
+        ClCandW := (ClWidth - ClPadL - 25) / ClChars;  // 候选栏每候选格宽
+    // end
+
+    // 下拉面板尺寸
+        DdRows := 5, DdCols := 6, DdHeight := VkbHeight + ClHeight;
+        // 侧栏尺寸
+            SbWidth := 60, SbHeight := DdHeight;
+        // end
+        DdWidth := VkbWidth - SbWidth;
+    // end
+
+    // 颜色
+        White := #FFFFFF, Black := #000000,
+        LightGrey := #E3E3E3, MidGrey := #B3B3B3, DarkGrey := #5B5B5B,
+        Blue := #1060FF;
+    // end
+
+    // 枚举
+        Off := 0;
+        Chinese := 1, English := 2;
+        On := 1, Lock := 2;
+        Symb := 1, Pinyin := 2;
+    // end
+
+    TextSizes := {10, 12, 14, 16, 18, 20, 22};
+
+// end
+
+// 变量
+    text, py; // 上屏文本、拼音串
+    // 状态
+        mode; // 中文 / 英文
+        caps_state; // 大小写：Off / On / Lock
+        dropdown_state; // 下拉：Off / Symb / Pinyin
+        symb_lock_state; // 符号栏锁定：Off / On
+        symb_page; // 符号页 1 - 6
+        grid_pos; // 网格滚动偏移（像素）
+        cur; // 输入框光标位置（0..len(text)+len(py)）
+        sel; // 输入框选择锚点（-1 无选择）
+    // end
+    lets, puncs, funcs; // 当前字符集
+// end
+
+EXPORT ch_chars; // 当前拼音对应的候选
+EXPORT ch_lens; // 各候选消费的拼音长度（用于选词后保留未消费后缀）
+
+// 初始化
+init_vars()
+BEGIN
+    text := ""; py := "";
+    ch_chars := {}; ch_lens := {};
+    mode := Chinese; caps_state := Off; dropdown_state := Off; symb_lock_state := Off; symb_page := 1;
+    cur := 0; sel := -1;
+    lets := ELets; puncs := EPuncs; funcs := EFuncs;
+END;
+
+init_key()
+BEGIN
+    LOCAL i, j, i_, j_;
+    DIMGROB_P(G9, KeyWidth + WKeyWidth, KeyHeight, Blue);
+    RECT_P(G9, 0, 0, KeyWidth, KeyHeight, White);
+    FOR i := -Radius TO Radius DO
+        FOR j := -Radius TO Radius DO
+            IF i^2 + j^2 > Radius^2 THEN
+                i_ := IFTE(i < 0, KeyWidth - Radius - 1 - i, Radius - i);
+                j_ := IFTE(j < 0, KeyHeight - Radius - 1 - j, Radius - j);
+                PIXON_P(G9, i_, j_, Blue);
+            END;
+        END;
+    END;
+    FOR i := 0 TO KeyWidth - 1 DO
+        FOR j := KeyHeight - 1 DOWNTO 0 DO
+            IF GETPIX_P(G9, i, j) == White AND (GETPIX_P(G9, i, j + 1) == Blue OR j == KeyHeight - 1) THEN
+                PIXON_P(G9, i, j, DarkGrey);
+                BREAK;
+            END;
+        END;
+    END;
+    RECT_P(G9, KeyWidth, 0, KeyWidth + WKeyWidth, KeyHeight, MidGrey);
+    FOR i := -Radius TO Radius DO
+        FOR j := -Radius TO Radius DO
+            IF i^2 + j^2 > Radius^2 THEN
+                i_ := IFTE(i < 0, WKeyWidth - Radius - 1 - i, Radius - i) + KeyWidth;
+                j_ := IFTE(j < 0, KeyHeight - Radius - 1 - j, Radius - j);
+                PIXON_P(G9, i_, j_, Blue);
+                IF j < 0 AND i^2 + (j + 1)^2 <= Radius^2 THEN
+                    PIXON_P(G9, i_, j_ - 1, DarkGrey);
+                END;
+            END;
+        END;
+    END;
+    FOR i := KeyWidth TO KeyWidth + WKeyWidth - 1 DO
+        FOR j := KeyHeight - 1 DOWNTO 0 DO
+            IF GETPIX_P(G9, i, j) == MidGrey AND (GETPIX_P(G9, i, j + 1) == Blue OR j == KeyHeight - 1) THEN
+                PIXON_P(G9, i, j, DarkGrey);
+                BREAK;
+            END;
+        END;
+    END;
+END;
+
+init()
+BEGIN
+    init_vars();
+    init_key();
+
+    draw_vkb();
+    draw_column();
+    draw_dropdown();
+    show_vkb();
+    show_column();
+END;
+
+// 绘图
+draw_key(G, x, y)
+BEGIN
+    BLIT_P(G, x, y, G9, 0, 0, KeyWidth, KeyHeight, Blue);
+END;
+
+draw_w_key(G, x, y)
+BEGIN
+    BLIT_P(G, x, y, G9, KeyWidth, 0, KeyWidth + WKeyWidth, KeyHeight, Blue);
+END;
+
+draw_space_key(G, x, y)
+BEGIN
+    LOCAL x_max := VkbWidth - SpWidth * 4 - KeyWidth - WKeyWidth * 2, y_max := y + KeyHeight - 1;
+    draw_key(G, x, y);
+    draw_key(G, x_max - KeyWidth, y);
+    RECT_P(G, x + KeyWidth / 2, y, x_max - KeyWidth / 2, y_max, White);
+    LINE_P(G, x + KeyWidth / 2, y_max, x_max - KeyWidth / 2, y_max, DarkGrey);
+END;
+
+draw_enter_key(G, x, y)
+BEGIN
+    LOCAL x_max := VkbWidth - SpWidth, y_max := y + KeyHeight - 1;
+    draw_w_key(G, x, y);
+    draw_w_key(G, x_max - WKeyWidth, y);
+    RECT_P(G, x + WKeyWidth / 2, y, x_max - WKeyWidth / 2, y_max, MidGrey);
+    LINE_P(G, x + WKeyWidth / 2, y_max, x_max - WKeyWidth / 2, y_max, DarkGrey);
+END;
+
+draw_keys(G)
+BEGIN
+    LOCAL x, y, i;
+    y := SpHeight; x := SpWidth;
+    FOR i := 1 TO 10 DO
+        draw_key(G, x, y);
+        x := x + SpWidth + KeyWidth;
+    END;
+    y := y + SpHeight + KeyHeight; x := SpWidth * 3 / 2 + KeyWidth / 2;
+    FOR i := 1 TO 9 DO
+        draw_key(G, x, y);
+        x := x + SpWidth + KeyWidth;
+    END;
+    y := y + SpHeight + KeyHeight; x := SpWidth * 5 / 2 + KeyWidth * 3 / 2;
+    FOR i := 1 TO 7 DO
+        draw_key(G, x, y);
+        x := x + SpWidth + KeyWidth;
+    END;
+    draw_w_key(G, SpWidth, y);
+    draw_w_key(G, VkbWidth - SpWidth - WKeyWidth, y);
+    y := y + SpHeight + KeyHeight; x := SpWidth;
+    FOR i := 1 TO 2 DO
+        draw_w_key(G, x, y);
+        x := x + SpWidth + WKeyWidth;
+    END;
+    draw_key(G, x, y);
+    x := x + SpWidth + KeyWidth;
+    draw_space_key(G, x, y);
+    x := VkbWidth - SpWidth * 2 - WKeyWidth * 2;
+    draw_enter_key(G, x, y);
+    x := x - SpWidth - KeyWidth;
+    draw_key(G, x, y);
+END;
+
+get_char_label(index)
+BEGIN
+    RETURN {CHAR(puncs[index]), CHAR(lets[index])};
+END;
+
+draw_char_label(G, chrs, x_min, w, y_min)
+BEGIN
+    LOCAL s_chr := chrs[1], b_chr := chrs[2];
+    LOCAL h := KeyHeight;
+    LOCAL s;
+    s := TEXTSIZE(s_chr, 2);
+    LOCAL s_c_w := s[1], s_c_h := s[2] - 4;
+    s := TEXTSIZE(b_chr, 5);
+    LOCAL b_c_w := s[1], b_c_h := s[2];
+    LOCAL x, y;
+    x := x_min + (w - s_c_w) / 2;
+    y := y_min + (h - (s_c_h + b_c_h)) / 2;
+    TEXTOUT_P(s_chr, G, x, y, 2, DarkGrey);
+    x := x_min + (w - b_c_w) / 2;
+    y := y + s_c_h;
+    TEXTOUT_P(b_chr, G, x, y, 5);
+END;
+
+draw_comma_period_label(G)
+BEGIN
+    LOCAL x_min, y_min := SpHeight * 4 + KeyHeight * 3, x, y;
+    LOCAL chr := CHAR(lets[27]);
+    LOCAL s := TEXTSIZE(chr, 5);
+    LOCAL c_w := s[1], c_h := s[2];
+    x_min := SpWidth * 3 + WKeyWidth * 2;
+    x := x_min + (KeyWidth - c_w) / 2;
+    y := y_min + (KeyHeight - c_h) / 2;
+    TEXTOUT_P(chr, G, x, y, 5, Black);
+    chr := CHAR(lets[28]);
+    s := TEXTSIZE(chr, 5);
+    c_w := s[1]; c_h := s[2];
+    x_min := VkbWidth - SpWidth * 3 - KeyWidth - WKeyWidth * 2;
+    x := x_min + (KeyWidth - c_w) / 2;
+    y := y_min + (KeyHeight - c_h) / 2;
+    TEXTOUT_P(chr, G, x, y, 5, Black);
+END;
+
+draw_func_label(G, chr, x_min, w, y_min)
+BEGIN
+    LOCAL h := KeyHeight;
+    LOCAL s := TEXTSIZE(chr, 4);
+    LOCAL c_w := s[1], c_h := s[2];
+    LOCAL x := x_min + (w - c_w) / 2;
+    LOCAL y := y_min + (h - c_h) / 2;
+    TEXTOUT_P(chr, G, x, y, 4);
+END;
+
+draw_lables(G)
+BEGIN
+    LOCAL x, y, col;
+
+    LOCAL c_i := 0;
+    y := SpHeight; x := SpWidth;
+    FOR col := 1 TO 10 DO // 第 1 行
+        draw_char_label(G, get_char_label(c_i := c_i + 1), x, KeyWidth, y);
+        x := x + SpWidth + KeyWidth;
+    END;
+    y := y + SpHeight + KeyHeight; x := SpWidth * 3 / 2 + KeyWidth / 2;
+    FOR col := 1 TO 9 DO // 第 2 行
+        draw_char_label(G, get_char_label(c_i := c_i + 1), x, KeyWidth, y);
+        x := x + SpWidth + KeyWidth;
+    END;
+    y := y + SpHeight + KeyHeight; x := SpWidth * 5 / 2 + KeyWidth * 3 / 2;
+    FOR col := 1 TO 7 DO // 第 3 行
+        draw_char_label(G, get_char_label(c_i := c_i + 1), x, KeyWidth, y);
+        x := x + SpWidth + KeyWidth;
+    END;
+
+    LOCAL s_i := 0;
+    draw_func_label(G, funcs[s_i := s_i + 1], VkbWidth - SpWidth - WKeyWidth, WKeyWidth, y);
+    y := y + SpHeight + KeyHeight; x := SpWidth;
+    FOR col := 1 TO 2 DO // 第 4 行
+        draw_func_label(G, funcs[s_i := s_i + 1], x, WKeyWidth, y);
+        x := x + SpWidth + WKeyWidth;
+    END;
+    draw_comma_period_label(G);
+    x := x + SpWidth + KeyWidth;
+    draw_func_label(G, funcs[s_i := s_i + 1], x, VkbWidth - WKeyWidth * 2 - KeyWidth - SpWidth * 4 - x, y);
+    x := VkbWidth - SpWidth * 2 - WKeyWidth * 2;
+    draw_func_label(G, funcs[s_i := s_i + 1], x, WKeyWidth * 2 + SpWidth, y);
+END;
+
+show_caps_key()
+BEGIN
+    LOCAL x_min := SpWidth;
+    LOCAL y_min := SysHeight - VkbHeight + SpHeight * 3 + KeyHeight * 2;
+    LOCAL c := IFTE(caps_state < 2, Black, Blue);
+    LOCAL x := (WKeyWidth - 22) / 2 + x_min;
+    LOCAL y := (KeyHeight - 26) / 2 + y_min;
+    TEXTOUT_P("㐃", x, y, 7, c);
+    IF caps_state THEN
+        TRIANGLE_P(x + 4, y + 14, x + 18, y + 14, x + 11, y + 6, c);
+    END;
+END;
+
+draw_vkb()
+BEGIN
+    DIMGROB_P(G1, VkbWidth, VkbHeight, LightGrey);
+    draw_keys(G1);
+    SUBGROB_P(G1, G2);
+    SUBGROB_P(G1, G3);
+    lets := CLets; puncs := CPuncs; funcs := CFuncs;
+    draw_lables(G1);
+    lets := ELets; puncs := EPuncs; funcs := EFuncs;
+    draw_lables(G2);
+    lets := UELets;
+    draw_lables(G3);
+    lets := CLets; puncs := CPuncs; funcs := CFuncs; 
+END;
+
+draw_column()
+BEGIN
+    DIMGROB_P(G4, ClWidth, ClHeight, White);
+END;
+
+draw_dropdown()
+BEGIN
+    LOCAL i, w := DdWidth, RowH := DdHeight / DdRows;
+    DIMGROB_P(G5, w, DdHeight, White);
+    FOR i := 0 TO DdRows DO
+        LINE_P(G5, 0, i * RowH, w - 1, i * RowH, MidGrey);
+    END;
+    FOR i := 0 TO DdCols - 1 DO
+        LINE_P(G5, w / DdCols * i, 0, w / DdCols * i, DdHeight - 1, MidGrey);
+    END;
+    DIMGROB_P(G6, SbWidth, SbHeight, LightGrey);
+    TEXTOUT_P("≪", G6, SbWidth / 2 - 20, -5, 7, Black);
+END;
+
+show_vkb()
+BEGIN
+    LOCAL G;
+    IF mode == Chinese THEN
+        G := G1;
+    ELSE
+        G := IFTE(caps_state, G3, G2);
+    END;
+    BLIT_P(0, SysHeight - VkbHeight, G);
+    show_caps_key();
+END;
+
+show_column()
+BEGIN
+    LOCAL i, s;
+    LOCAL x := VkbWidth - TextSizes[7], y := SysHeight - VkbHeight - ClHeight / 2 - TextSizes[7] / 2;
+    LOCAL y2 := SysHeight - VkbHeight - (ClHeight + TextSizes[5]) / 2;
+    BLIT_P(0, SysHeight - VkbHeight - ClHeight, G4);
+    IF DIM(py) > 0 THEN
+        FOR i := 1 TO MIN(SIZE(ch_chars), ClChars) DO
+            s := ch_chars[i];
+            IF DIM(s) > 3 THEN
+                s := LEFT(s, 3);
+            END;
+            TEXTOUT_P(s, ClPadL + (i - 1) * ClCandW, y2, 5, Black);
+        END;
+        TEXTOUT_P("≫", x, y, 7, Black);
+    ELSE
+        TEXTOUT_P("⊗", x, y, 7, Black);
+    END;
+END;
+
+// 状态切换
+update_mode()
+BEGIN
+    IF mode == Chinese THEN
+        lets := CLets;
+        puncs := CPuncs;
+        funcs := CFuncs;
+    ELSE
+        IF caps_state == Off THEN
+            lets := ELets;
+        ELSE
+            lets := UELets;
+        END;
+        puncs := EPuncs;
+        funcs := EFuncs;
+    END;
+END;
+
+change_caps()
+BEGIN
+    IF caps_state == Off THEN
+        caps_state := On;
+    ELSE IF caps_state == On THEN
+            caps_state := Lock;
+        ELSE
+            caps_state := Off;
+        END;
+    END;
+    update_mode();
+    show_vkb();
+END;
+
+change_symb_lock()
+BEGIN
+    IF symb_lock_state == Off THEN
+        symb_lock_state := On;
+    ELSE
+        symb_lock_state := Off;
+    END;
+    TEXTOUT_P(IFTE(symb_lock_state, "★", "☆"), SbWidth / 2 - 20, SysHeight - SbHeight + 17, 7, Black, SbWidth, LightGrey);
+END;
+
+// 输入
+press_key(x, y, width)
+BEGIN
+    LOCAL Click := 0, Drag := 2;
+    LOCAL w;
+    INVERT_P(G0, x, SysHeight - VkbHeight + y, x + width - 1, SysHeight - VkbHeight + y + KeyHeight - 1);
+    REPEAT
+        w := MOUSE;
+    UNTIL SIZE(w[1]) == 0 OR NOT (-30 <= w[1, 4] - w[1, 2] <= 30 AND -30 <= w[1, 3] - w[1, 1] <= 30);
+    INVERT_P(G0, x, SysHeight - VkbHeight + y, x + width - 1, SysHeight - VkbHeight + y + KeyHeight - 1);
+
+    IF SIZE(w[1]) == 0 THEN
+        RETURN Click;
+    END;
+    IF w[1, 4] - w[1, 2] > 30 OR w[1, 5] == Drag THEN
+        RETURN Drag;
+    END;
+
+    RETURN Click;
+END;
+
+handle_vkb_input(x, y)
+BEGIN
+    LOCAL Click := 0, Drag := 2;
+    LOCAL col, row, index := 0, t;
+    row := FLOOR((y - (SysHeight - VkbHeight)) / (KeyHeight + SpHeight));
+    CASE
+        IF row == 0 THEN
+            col := FLOOR((x - SpWidth) / (KeyWidth + SpWidth));
+            t := press_key(SpWidth + col * (KeyWidth + SpWidth), SpHeight, KeyWidth);
+            IF t == Click THEN
+                add_pinyin_code(lets[col + 1]);
+            ELSE
+                add_text_code(puncs[col + 1]);
+            END;
+        END;
+        IF row == 1 THEN
+            col := FLOOR((x - SpWidth - KeyWidth / 2) / (KeyWidth + SpWidth));
+            IF NOT (col < 0 OR col > 8) THEN
+                t := press_key(SpWidth * 3 / 2 + KeyWidth / 2 + col * (KeyWidth + SpWidth), KeyHeight + SpHeight * 2, KeyWidth);
+                IF t == Click THEN
+                    add_pinyin_code(lets[11 + col]);
+                ELSE
+                    add_text_code(puncs[11 + col]);
+                END;
+            END;
+        END;
+        IF row == 2 THEN
+            col := FLOOR((x - SpWidth * 5 / 2 - KeyWidth * 3 / 2) / (KeyWidth + SpWidth));
+            col := MAX(MIN(col, 7), -1);
+            IF -1 < col < 7 THEN
+                t := press_key(SpWidth * 5 / 2 + KeyWidth * 3 / 2 + col * (KeyWidth + SpWidth), KeyHeight * 2 + SpHeight * 3, KeyWidth);
+                IF t == Click THEN
+                    add_pinyin_code(lets[20 + col]);
+                ELSE
+                    add_text_code(puncs[20 + col]);
+                END;
+            ELSE
+                IF col == -1 THEN
+                    press_key(SpWidth, KeyHeight * 2 + SpHeight * 3, WKeyWidth);
+                    change_caps();
+                ELSE
+                    press_key(VkbWidth - SpWidth - WKeyWidth, KeyHeight * 2 + SpHeight * 3, WKeyWidth);
+                    del_text();
+                END;
+            END;
+        END;
+        IF row >= 3 THEN
+            CASE
+                IF x <= SpWidth + WKeyWidth THEN
+                    press_key(SpWidth, KeyHeight * 3 + SpHeight * 4, WKeyWidth);
+                    open_symb_dropdown();
+                END;
+                IF x <= SpWidth * 2 + WKeyWidth * 2 THEN
+                    press_key(SpWidth * 2 + WKeyWidth, KeyHeight * 3 + SpHeight * 4, WKeyWidth);
+                    mode := IFTE(mode == Chinese, English, Chinese);
+                    update_mode();
+                    show_vkb();
+                END;
+                IF x <= SpWidth * 3 + WKeyWidth * 2 + KeyWidth THEN
+                    press_key(SpWidth * 3 + WKeyWidth * 2, KeyHeight * 3 + SpHeight * 4, KeyWidth);
+                    add_text_code(lets[27]);
+                END;
+                IF x <= VkbWidth - SpWidth * 4 - WKeyWidth * 2 - KeyWidth THEN
+                    press_key(
+                        SpWidth * 4 + WKeyWidth * 2 + KeyWidth, KeyHeight * 3 + SpHeight * 4,
+                        VkbWidth - SpWidth * 8 - WKeyWidth * 4 - KeyWidth * 2
+                    );
+                    IF mode == Chinese AND SIZE(ch_chars) > 0 THEN
+                        select_candidate(1); // 空格：输入首选
+                    ELSE
+                        add_text(" ");
+                    END;
+                END;
+                IF x <= VkbWidth - SpWidth * 3 - WKeyWidth * 2 THEN
+                    press_key(VkbWidth - SpWidth * 3 - WKeyWidth * 2 - KeyWidth, KeyHeight * 3 + SpHeight * 4, KeyWidth);
+                    add_text_code(lets[28]);
+                END;
+                DEFAULT press_key(
+                    VkbWidth - SpWidth * 2 - WKeyWidth * 2, KeyHeight * 3 + SpHeight * 4, WKeyWidth * 2 + SpWidth
+                ); add_text("\n");
+            END;
+        END;
+    END;
+END;
+
+handle_column_input(x, y)
+BEGIN
+    IF x > VkbWidth - 25 THEN // Pinyin Dropdown or exit
+        LOCAL w;
+        REPEAT
+            w := MOUSE;
+        UNTIL SIZE(w[1]) == 0;
+
+        IF DIM(py) THEN
+            open_pinyin_dropdown();
+        ELSE
+            KILL; // Exit
+        END;
+    ELSE IF DIM(py) > 0 AND x > ClPadL THEN // 选择候选
+            LOCAL i := FLOOR((x - ClPadL) / ClCandW) + 1;
+            IF i >= 1 AND i <= SIZE(ch_chars) THEN
+                select_candidate(i);
+            END;
+        END;
+    END;
+END;
+
+handle_scroll(w_last)
+BEGIN
+    LOCAL click := True, pos_last := grid_pos;
+    LOCAL RowH := DdHeight / DdRows;
+    LOCAL rows := DdRows, max_pos := 0;
+
+    // 内容总行数（候选/符号均可滚动）
+    IF dropdown_state == Pinyin THEN
+        rows := CEILING(SIZE(ch_chars) / DdCols);
+    ELSE
+        rows := CEILING(DIM(Symbs[symb_page]) / DdCols);
+    END;
+    max_pos := MAX(rows - DdRows, 0) * RowH;   // 像素级最大偏移
+
+    WHILE True DO
+        LOCAL w := MOUSE;
+
+        IF SIZE(w[1]) == 0 THEN
+            IF click THEN
+                RETURN grid_cell_click(w_last); // 未拖动 = 点击，返回选中项
+            END;
+            BREAK;
+        END;
+
+        w := w[1];
+
+        IF NOT EQ(w, w_last) THEN
+            click := False;
+        END;
+
+        LOCAL y := w[2], oy := w[4];
+        grid_pos := MIN(MAX(oy - y + pos_last, 0), max_pos);  // 顺滑像素滚动
+
+        update_grid();
+
+        w_last := w;
+    END;
+    IF dropdown_state == Pinyin THEN
+        RETURN 0; // 拼音模式：数字类型（0 = 未选中）
+    END;
+    RETURN ""; // 符号模式：字符串类型
+END;
+
+wait_vkb_mouse_event()
+BEGIN
+    LOCAL w, x, y;
+    WHILE True DO
+        w := MOUSE;
+        IF SIZE(w[1]) == 0 OR NOT ( -30 <= w[1, 4] - w[1, 2] <= 30 AND -30 <= w[1, 3] - w[1, 1] <= 30) THEN
+            CONTINUE;
+        END;
+        x := w[1, 3]; y := w[1, 4];
+        IF y < 40 THEN // 输入框：点击定位光标 / 拖动选择
+            handle_input_box(x, y);
+            CONTINUE;
+        END;
+        IF y < SysHeight - VkbHeight - ClHeight THEN
+            CONTINUE;
+        END;
+        IF y > SysHeight - VkbHeight THEN // Keyboard
+            RETURN handle_vkb_input(x, y);
+        ELSE // Column
+            RETURN handle_column_input(x, y);
+        END;
+    END;
+END;
+
+wait_dropdown_mouse_event()
+BEGIN
+    LOCAL Click := 0, Drag := 2, w;
+    REPEAT
+        w := MOUSE;
+    UNTIL SIZE(w[1]) > 0 AND w[1, 2] >= SysHeight - VkbHeight - ClHeight;
+
+    LOCAL x := w[1, 1], y := w[1, 2];
+    LOCAL ox := w[1, 3], oy := w[1, 4];
+
+    LOCAL pos_last;
+    IF ox < SbWidth THEN // Sidebar
+        REPEAT
+            w := MOUSE;
+        UNTIL SIZE(w[1]) == 0;
+        y := oy - (SysHeight - DdHeight);
+        CASE
+            IF y < 15 THEN // Close Dropdown
+                close_dropdown();
+            END;
+
+            IF dropdown_state == Pinyin THEN
+                RETURN; // Nothing to do
+            END;
+
+            IF y < 40 THEN // Lock / Unlock
+                change_symb_lock();
+            END;
+            DEFAULT // Change Page
+                LOCAL page := FLOOR((y - 40) / 22) + 1;
+                page := MAX(MIN(page, SIZE(SymbPages)), 1);
+                IF page <> symb_page THEN
+                    symb_page := page;
+                    open_symb_dropdown();
+                END;
+        END;
+    ELSE // Dropdown Content
+        LOCAL val, is_py := (dropdown_state == Pinyin);
+        val := handle_scroll(w[1]);
+        IF is_py THEN
+            IF val >= 1 THEN // 候选索引
+                select_candidate(val);
+            END;
+        ELSE IF DIM(val) > 0 THEN // 符号字符
+                add_text(val);
+                IF symb_lock_state == On THEN
+                    update_grid();  // 符号锁定：连续选择，面板保持打开
+                ELSE
+                    close_dropdown();
+                END;
+            END;
+        END;
+    END;
+END;
+
+user_input()
+BEGIN
+    IF dropdown_state == Off THEN
+        RETURN wait_vkb_mouse_event();
+    ELSE
+        RETURN wait_dropdown_mouse_event();
+    END;
+END;
+
+// 文本
+// 顶端输入框：已上屏文本（黑）+ 正在输入的拼音（蓝）+ 光标/选择
+// 安全取前 n 字符（n<=0 返回空）
+left_n(s, n)
+BEGIN
+    IF n <= 0 THEN
+        RETURN "";
+    END;
+    IF n >= DIM(s) THEN
+        RETURN s;
+    END;
+    RETURN LEFT(s, n);
+END;
+
+// 安全取子串（start 为 1 基，count<=0 返回空）
+mid_n(s, start, count)
+BEGIN
+    IF count <= 0 OR start > DIM(s) THEN
+        RETURN "";
+    END;
+    RETURN MID(s, start, count);
+END;
+
+// 删除合并串 text+py 的 [lo, hi) 区间（0 基）
+del_range(lo, hi)
+BEGIN
+    LOCAL t := DIM(text);
+    LOCAL th, pl, ph;
+    IF hi <= lo THEN
+        RETURN;
+    END;
+    th := MIN(hi, t);
+    IF th > lo THEN
+        text := left_n(text, lo) + mid_n(text, th + 1, t - th);
+    END;
+    pl := MAX(lo - t, 0);
+    ph := MAX(hi - t, 0);
+    IF ph > pl THEN
+        py := left_n(py, pl) + mid_n(py, ph + 1, DIM(py) - ph);
+    END;
+END;
+
+draw_input_box()
+BEGIN
+    RECT_P(0, 0, VkbWidth - 1, 39, White);
+    LINE_P(0, 0, VkbWidth - 1, 0, MidGrey);
+    LINE_P(0, 39, VkbWidth - 1, 39, MidGrey);
+    LINE_P(0, 0, 0, 39, MidGrey);
+    LINE_P(VkbWidth - 1, 0, VkbWidth - 1, 39, MidGrey);
+END;
+
+// 合并串中与屏幕 x 对应的光标位置（0..len）
+input_index_at(x)
+BEGIN
+    LOCAL all := text + py, n, start_i, i, cw, acc := 4;
+    n := DIM(all);
+    IF n > ClMaxC THEN
+        start_i := n - ClMaxC + 1;
+    ELSE
+        start_i := 1;
+    END;
+    FOR i FROM start_i TO n DO
+        cw := GET(TEXTSIZE(MID(all, i, 1), 5), 1);
+        IF x < acc + cw / 2 THEN
+            RETURN i - 1;
+        END;
+        acc := acc + cw;
+    END;
+    RETURN n;
+END;
+
+update_input()
+BEGIN
+    LOCAL all := text + py, n, t := DIM(text);
+    n := DIM(all);
+    LOCAL start_i, cw, x, i, s, c, lo, hi;
+    IF n > ClMaxC THEN
+        start_i := n - ClMaxC + 1;
+    ELSE
+        start_i := 1;
+    END;
+    draw_input_box();
+    IF sel >= 0 THEN
+        lo := MIN(sel, cur);
+        hi := MAX(sel, cur);
+    ELSE
+        lo := -1; hi := -1;
+    END;
+    x := 4;
+    FOR i FROM start_i TO n DO
+        s := MID(all, i, 1);
+        cw := GET(TEXTSIZE(s, 5), 1);
+        IF i - 1 >= lo AND i - 1 < hi THEN
+            RECT_P(x, 8, x + cw, 30, #C8E0FF); // 选择高亮
+        END;
+        IF i <= t THEN
+            c := Black;
+        ELSE
+            c := Blue;
+        END;
+        TEXTOUT_P(s, x, 10, 5, c);
+        IF i - 1 == cur THEN
+            LINE_P(x, 7, x, 31, Blue); // 光标
+        END;
+        x := x + cw;
+    END;
+    IF cur >= n THEN
+        LINE_P(x, 7, x, 31, Blue); // 末尾光标
+    END;
+END;
+
+// 输入框交互：点击定位光标，拖动选择
+handle_input_box(x, y)
+BEGIN
+    LOCAL c_new := input_index_at(x);
+    IF c_new <> cur OR sel >= 0 THEN // 位置或选择变化才刷新
+        cur := c_new;
+        sel := -1;
+        update_input();
+    END;
+    WHILE True DO
+        LOCAL w := MOUSE;
+        IF SIZE(w[1]) == 0 THEN
+            BREAK;
+        END;
+        IF ABS(w[1, 1] - x) > 2 THEN
+            LOCAL s_new := input_index_at(w[1, 1]);
+            IF s_new <> sel THEN // 仅选中改变才刷新
+                sel := s_new;
+                update_input();
+            END;
+        END;
+    END;
+END;
+
+add_pinyin(chr)
+BEGIN
+    LOCAL p;
+    IF mode == English THEN
+        add_text(chr);
+        RETURN;
+    END;
+    IF sel >= 0 AND sel <> cur THEN // 有选择：先删除（替换）
+        del_range(MIN(sel, cur), MAX(sel, cur));
+        cur := MIN(sel, cur);
+        sel := -1;
+    END;
+    // 在光标处插入拼音（拼音仅接在文本之后）
+    p := cur - DIM(text);
+    IF p < 0 THEN
+        p := 0;
+    END;
+    IF p > DIM(py) THEN
+        p := DIM(py);
+    END;
+    py := left_n(py, p) + LOWER(chr) + mid_n(py, p + 1, DIM(py) - p);
+    cur := cur + 1;
+    sel := -1;
+    update_pinyin();
+END;
+
+add_pinyin_code(code)
+BEGIN
+    add_pinyin(CHAR(code));
+END;
+
+add_text(chr)
+BEGIN
+    LOCAL p;
+    IF sel >= 0 AND sel <> cur THEN // 有选择：先删除（替换）
+        del_range(MIN(sel, cur), MAX(sel, cur));
+        cur := MIN(sel, cur);
+        sel := -1;
+    END;
+    p := cur;
+    IF p < 0 THEN
+        p := 0;
+    END;
+    IF p > DIM(text) THEN
+        p := DIM(text);
+    END;
+    text := left_n(text, p) + chr + mid_n(text, p + 1, DIM(text) - p);
+    cur := cur + 1;
+    sel := -1;
+    update_text();
+    // 英文临时大写（On）：输入一次后恢复小写
+    IF mode == English AND caps_state == On THEN
+        caps_state := Off;
+        update_mode();
+        show_vkb();
+    END;
+END;
+
+add_text_code(code)
+BEGIN
+    add_text(CHAR(code));
+END;
+
+del_text()
+BEGIN
+    LOCAL lo, hi;
+    IF sel >= 0 AND sel <> cur THEN // 有选择：删除选择区间
+        lo := MIN(sel, cur);
+        hi := MAX(sel, cur);
+        del_range(lo, hi);
+        cur := lo;
+        sel := -1;
+        update_pinyin();
+        RETURN;
+    END;
+    IF cur > 0 THEN // 删光标前一个字符
+        del_range(cur - 1, cur);
+        cur := cur - 1;
+        sel := -1;
+        update_pinyin();
+    END;
+END;
+
+// idx：候选索引（1 起）
+select_candidate(idx)
+BEGIN
+    LOCAL cand, clen;
+    IF idx < 1 OR idx > SIZE(ch_chars) THEN
+        RETURN;
+    END;
+    cand := ch_chars[idx];
+    clen := ch_lens[idx];
+    IF sel >= 0 AND sel <> cur THEN // 有选择：先删除（替换）
+        del_range(MIN(sel, cur), MAX(sel, cur));
+        cur := MIN(sel, cur);
+        sel := -1;
+    END;
+    add_text(cand);
+    // 选词只消费拼音前 clen 字符；剩余后缀继续匹配
+    IF clen < DIM(py) THEN
+        py := MID(py, clen + 1, DIM(py) - clen);
+    ELSE
+        py := "";
+    END;
+    sel := -1;
+    ch_chars := {};
+    ch_lens := {};
+    cur := DIM(text) + DIM(py);
+    update_pinyin();
+END;
+
+update_text()
+BEGIN
+    update_input();
+END;
+
+update_pinyin()
+BEGIN
+    update_input();
+    // 中文模式下查候选（嵌入式 Python 写入 ch_chars）
+    IF mode == Chinese AND DIM(py) > 0 THEN
+        LOCAL r := sc_query(py);   // 引擎（SuperChineseEngine）：{{词...},{消费长度...}}
+        ch_chars := r(1);
+        ch_lens := r(2);
+    ELSE
+        ch_chars := {};
+        ch_lens := {};
+    END;
+    show_column();
+    IF dropdown_state == Pinyin THEN
+        grid_pos := 0;
+        update_grid();
+    END;
+END;
+
+// 下拉面板
+open_dropdown(state)
+BEGIN
+    dropdown_state := state;
+
+    grid_pos := 0;
+
+    LOCAL i;
+    update_grid();
+    BLIT_P(0, SysHeight - SbHeight, G6);
+    IF dropdown_state == Symb THEN
+        TEXTOUT_P(IFTE(symb_lock_state, "★", "☆"), SbWidth / 2 - 20, SysHeight - SbHeight + 17, 7, Black);
+        FOR i := 1 TO SIZE(SymbPages) DO
+            TEXTOUT_P(i + "." + SymbPages[i], SbWidth / 2 - 25, SysHeight - SbHeight + 18 + 22 * i, 4, IFTE(i == symb_page, Black, DarkGrey));
+        END;
+    END;
+END;
+
+open_symb_dropdown()
+BEGIN
+    open_dropdown(Symb);
+END;
+
+open_pinyin_dropdown()
+BEGIN
+    open_dropdown(Pinyin);
+END;
+
+close_dropdown()
+BEGIN
+    dropdown_state := Off;
+    show_vkb();
+    show_column();
+END;
+
+update_grid()
+BEGIN
+    RECT_P(G5);
+    IF dropdown_state == Symb THEN
+        draw_symb_grid();
+    ELSE
+        draw_pinyin_grid();
+    END;
+    BLIT_P(SbWidth, SysHeight - DdHeight, G5);
+END;
+
+draw_symb_grid()
+BEGIN
+    LOCAL i, j, k, s := Symbs[symb_page];
+    LOCAL RowH := DdHeight / DdRows;
+    LOCAL row0 := FLOOR(grid_pos / RowH);
+    LOCAL yoff := grid_pos - row0 * RowH;   // 像素偏移 0..RowH-1（顺滑）
+    FOR j := 0 TO DdRows DO
+        FOR i := 0 TO DdCols - 1 DO
+            k := (row0 + j) * DdCols + i + 1;
+            IF k <= DIM(s) THEN
+                TEXTOUT_P(CHAR(s[k]), G5, i * (DdWidth / DdCols), j * RowH - yoff, 3, Black);
+            END;
+        END;
+    END;
+END;
+
+draw_pinyin_grid()
+BEGIN
+    LOCAL i, j, idx, s;
+    LOCAL RowH := DdHeight / DdRows;
+    LOCAL row0 := FLOOR(grid_pos / RowH);
+    LOCAL yoff := grid_pos - row0 * RowH;   // 像素偏移 0..RowH-1（顺滑）
+    FOR j := 0 TO DdRows DO
+        FOR i := 0 TO DdCols - 1 DO
+            idx := (row0 + j) * DdCols + i + 1;
+            IF idx <= SIZE(ch_chars) THEN
+                s := ch_chars[idx];
+                IF DIM(s) > 4 THEN
+                    s := LEFT(s, 4);
+                END;
+                TEXTOUT_P(s, G5, i * (DdWidth / DdCols), j * RowH - yoff, 5, Black);
+            END;
+        END;
+    END;
+END;
+
+grid_cell_click(w)
+BEGIN
+    LOCAL RowH := DdHeight / DdRows;
+    LOCAL col := FLOOR((w[3] - SbWidth) / (DdWidth / DdCols));
+    // 可视 y + 当前像素偏移 → 内容行
+    LOCAL row := FLOOR((w[4] - (SysHeight - DdHeight) + grid_pos) / RowH);
+    LOCAL idx;
+
+    IF dropdown_state == Symb THEN // 符号：返回字符（"" = 无效）
+        IF col < 0 OR col >= DdCols OR row < 0 OR row >= DdRows THEN
+            RETURN "";
+        END;
+        idx := row * DdCols + col + 1;
+        IF idx <= DIM(Symbs[symb_page]) THEN
+            RETURN CHAR(Symbs[symb_page, idx]);
+        END;
+        RETURN "";
+    END;
+
+    // Pinyin：返回候选索引（0 = 无效）
+    IF col < 0 OR col >= DdCols OR row < 0 OR row >= DdRows THEN
+        RETURN 0;
+    END;
+    idx := row * DdCols + col + 1;
+    IF idx <= SIZE(ch_chars) THEN
+        RETURN idx;
+    END;
+    RETURN 0;
+END;
+
+// 主程序
+EXPORT SuperChinese()
+BEGIN
+    LOCAL stop := False;
+    init();
+    sc_load();
+    REPEAT
+        IFERR user_input() THEN
+            stop := True;
+        END;
+    UNTIL stop;
+    RETURN text;
+END;
+
+// 快捷键：[Alpha] + [.]
+KEY KA_Dot()
+BEGIN
+    RETURN SuperChinese();
+END;
+
+

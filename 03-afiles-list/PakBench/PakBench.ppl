@@ -1,0 +1,370 @@
+#pragma mode( separator(.,;) integer(h32) )
+// PakBench 1.0. Time only the requested operation, verify outside TICKS.
+pbID,pbFn,pbPage,pbPad,pbX,pbY,pbWant,pbBag;
+pbStep,pbSize,pbMsg,pbRec,pbRows,pbLog,pbSave,pbBad;
+
+pbEq(s,d)
+BEGIN
+ LOCAL i,n;
+ IF TYPE(s)<>2 THEN pbMsg:="type "+TYPE(s); RETURN 0; END;
+ n:=DIM(s);
+ IF n<>DIM(d) THEN pbMsg:="len "+n+"/"+DIM(d); RETURN 0; END;
+ FOR i FROM 1 TO n DO
+  IF s[i]<>d[i] THEN pbMsg:="unit "+i+" got "+s[i]; RETURN 0; END;
+ END;
+ RETURN 1;
+END;
+
+pbWords(s)
+BEGIN
+ LOCAL i,j,v;
+ IF TYPE(s)<>2 THEN pbMsg:="type "+TYPE(s); RETURN 0; END;
+ IF DIM(s)<>8192 THEN pbMsg:="len "+DIM(s); RETURN 0; END;
+ FOR i FROM 0 TO 8191 DO
+  j:=i MOD 2048;
+  v:=(251*i) MOD 65536;
+  IF j==0 OR j==3 THEN v:=0; END;
+  IF j==1 THEN v:=400+IP(i/2048); END;
+  IF j==2 THEN v:=65535; END;
+  IF s[i+1]<>v THEN pbMsg:="unit "+(i+1); RETURN 0; END;
+ END;
+ RETURN 1;
+END;
+
+pbPair()
+BEGIN
+ LOCAL outS:=pbPad(1,4096);
+ outS(1):=pbX;
+ outS(2049):=pbY;
+ RETURN outS;
+END;
+
+pbBits()
+BEGIN
+ LOCAL pad,n,k;
+ n:=SIZE(pbX)+SIZE(pbY);
+ pad:=REPLACE(" ",n," ");
+ pad:=BITXOR(pad,pad);
+ k:=SIZE(pbY);
+ IF ROTATE("abc",1)=="cab" THEN k:=-k; END;
+ RETURN BITOR(pbX,ROTATE(BITOR(pbY,pad),k));
+END;
+
+pbCross()
+BEGIN
+ LOCAL s,t,buf:=pbPad(1,2048);
+ s:=AFiles("s02.s");
+ t:=AFiles("next.s");
+ buf(1):=s(7169,1024);
+ buf(1025):=t(1,1024);
+ RETURN buf;
+END;
+
+pbBytes()
+BEGIN
+ LOCAL b,j,s:=pbPad(1,2048);
+ b:=AFilesB("bytes.bin",4096,4096);
+ FOR j FROM 1 TO 2048 DO
+  s(j):=CHAR(b(2*j-1)+256*b(2*j));
+ END;
+ RETURN s;
+END;
+
+pbTake()
+BEGIN
+ LOCAL i;
+ RETURN CHAR(MAKELIST(GETPIX_P(G8,i,0),i,0,4095));
+END;
+
+pbDo()
+BEGIN
+ LOCAL k,tmp;
+ CASE
+  IF pbID<=6 THEN RETURN AFiles(pbFn); END;
+  IF pbID==7 OR pbID==9 THEN RETURN pbX+pbY; END;
+  IF pbID==8 OR pbID==10 THEN RETURN pbPair(); END;
+  IF pbID==11 THEN RETURN pbBits(); END;
+  IF pbID==12 THEN RETURN pbCross(); END;
+  IF pbID==13 THEN RETURN pbBytes(); END;
+  IF pbID==14 THEN tmp:=AFiles("s02.s"); RETURN tmp(2049,2048); END;
+  IF pbID==15 THEN RETURN pbPage(2049,2048); END;
+  IF pbID==16 THEN RETURN MID(pbPage,2049,2048); END;
+  IF pbID==17 THEN RETURN pbBag(2); END;
+  IF pbID==18 THEN RETURN pbX(2049,2048); END;
+  IF pbID<=24 THEN
+   k:=(pbID-19) MOD 3;
+   CASE
+    IF k==0 THEN G8:=AFiles(pbFn); END;
+    IF k==1 THEN G8:=pbX; END;
+    DEFAULT G8:=pbBag(1+(pbID>21));
+   END;
+   RETURN GROBW_P(G8);
+  END;
+ END;
+ k:=(pbID-25) MOD 6;
+ CASE
+  IF k==0 THEN RETURN AFiles(pbFn+".s"); END;
+  IF k==1 THEN G8:=AFiles(pbFn+".p"); RETURN GROBW_P(G8); END;
+  IF k==2 THEN G8:=pbX; RETURN GROBW_P(G8); END;
+  IF k==3 THEN RETURN pbTake(); END;
+  IF k==4 THEN G8:=pbX; RETURN pbTake(); END;
+  DEFAULT G8:=AFiles(pbFn+".p"); RETURN pbTake();
+ END;
+END;
+
+pbPrep()
+BEGIN
+ LOCAL k;
+ pbX:=""; pbY:=""; pbBag:={}; pbWant:="";
+ pbSize:=16384;
+ IF pbID<=6 THEN RETURN; END;
+ IF pbID<=11 THEN
+  pbSize:=8192;
+  IF pbID<=8 THEN pbWant:=AFiles("text.s"); ELSE pbWant:=pbPage(1,4096); END;
+  pbX:=pbWant(1,2048); pbY:=pbWant(2049,2048);
+  RETURN;
+ END;
+ pbSize:=4096;
+ IF pbID==12 THEN pbWant:=AFiles("cross.s"); RETURN; END;
+ IF pbID<=18 THEN
+  pbWant:=pbPage(2049,2048);
+  IF pbID==17 THEN pbBag:=AFiles("l0602.pak"); END;
+  IF pbID==18 THEN pbX:=AFiles("odd.s"); pbWant:=AFiles("oddref.s"); END;
+  RETURN;
+ END;
+ DIMGROB_P(G8,1,1,0);
+ IF pbID<=24 THEN
+  pbSize:=0;
+  G9:=AFiles(pbFn);
+  k:=(pbID-19) MOD 3;
+  IF k==1 THEN
+   IF pbID<=21 THEN pbX:=AFiles("picp.s"); ELSE pbX:=AFiles("picj.s"); END;
+  END;
+  IF k==2 THEN pbBag:=AFiles("pics.pak"); END;
+  RETURN;
+ END;
+ pbSize:=8192;
+ pbWant:=AFiles(pbFn+".s");
+ k:=(pbID-25) MOD 6;
+ IF k>=2 AND k<=4 THEN pbX:=AFiles(pbFn+".p"); END;
+ IF k==3 THEN G8:=pbX; END;
+END;
+
+pbVerify()
+BEGIN
+ LOCAL a,i,j,k,w,h,v;
+ pbStep:="setup"; pbPrep();
+ pbStep:="call"; a:=pbDo();
+ pbStep:="check";
+ IF pbID<=2 THEN RETURN pbWords(a); END;
+ IF pbID<=6 THEN
+  IF TYPE(a)<>6 THEN pbMsg:="type "+TYPE(a); RETURN 0; END;
+  IF SIZE(a)<>4 THEN pbMsg:="items "+SIZE(a); RETURN 0; END;
+  FOR i FROM 1 TO 4 DO
+   IF pbEq(a(i),pbPage(2048*i-2047,2048))==0 THEN pbMsg:="item "+i+" "+pbMsg; RETURN 0; END;
+  END;
+  RETURN 1;
+ END;
+ IF pbID<=18 THEN RETURN pbEq(a,pbWant); END;
+ w:=GROBW_P(G8); h:=GROBH_P(G8);
+ IF pbID<=24 THEN
+  IF w<>320 OR h<>240 THEN pbMsg:="size "+w+"x"+h; RETURN 0; END;
+  IF GROBW_P(G9)<>320 OR GROBH_P(G9)<>240 THEN pbMsg:="file size"; RETURN 0; END;
+  IF GETPIX_P(G8,8,8)<>#FFFFFFh OR GETPIX_P(G8,311,231)<>#0h THEN pbMsg:="markers"; RETURN 0; END;
+  FOR j FROM 0 TO 12 DO
+   FOR i FROM 0 TO 16 DO
+    IF GETPIX_P(G8,19*i,19*j)<>GETPIX_P(G9,19*i,19*j) THEN pbMsg:="pixel "+i+","+j; RETURN 0; END;
+   END;
+  END;
+  RETURN 1;
+ END;
+ k:=(pbID-25) MOD 6;
+ IF k==0 THEN RETURN pbEq(a,pbWant); END;
+ IF w<>4096 OR h<>1 THEN pbMsg:="size "+w+"x"+h; RETURN 0; END;
+ IF k==1 OR k==2 THEN
+  FOR i FROM 0 TO 4095 DO
+   v:=B→R(GETPIX_P(G8,i,0));
+   IF v<>pbWant[i+1] THEN pbMsg:="pixel "+i; RETURN 0; END;
+  END;
+  RETURN 1;
+ END;
+ RETURN pbEq(a,pbWant);
+END;
+
+pbBatch(n)
+BEGIN
+ LOCAL i,t,a;
+ t:=TICKS;
+ FOR i FROM 1 TO n DO
+  a:=pbDo();
+ END;
+ RETURN TICKS-t;
+END;
+
+pbMeasure()
+BEGIN
+ LOCAL n:=1,t,i,times:={},s;
+ pbStep:="warm";
+ REPEAT
+  t:=pbBatch(n);
+  IF t>=18 OR n>=512 THEN BREAK; END;
+  n:=2*n;
+ UNTIL 0;
+ n:=MAX(1,MIN(4096,CEILING(100*n/MAX(t,1))));
+ s:=STRING(n);
+ FOR i FROM 1 TO 3 DO
+  pbStep:="run "+i;
+  t:=pbBatch(n);
+  IF t<1 THEN pbMsg:="ticks"; RETURN 0; END;
+  times(0):=t;
+  s:=s+";"+t;
+ END;
+ times:=SORT(times);
+ pbRec:=s;
+ RETURN times(2)/n;
+END;
+
+pbStore(flag)
+BEGIN
+ LOCAL buf:=pbLog+"END;"+flag+";"+SIZE(pbRows)+";"+pbBad+CHAR(10),back;
+ pbSave:=0;
+ IFERR
+  AFiles("PAKLOG.s"):=buf;
+  back:=AFiles("PAKLOG.s");
+  IF DIM(back)==DIM(buf) AND back==buf THEN pbSave:=1; END;
+ THEN pbSave:=0; END;
+END;
+
+pbTop(title)
+BEGIN
+ RECT_P();
+ RECT_P(0,0,319,31,#152E47,#152E47);
+ TEXTOUT_P(title,9,6,3,#FFFFFF);
+END;
+
+pbOne(idx,lbl,fn)
+BEGIN
+ LOCAL status:="DIFF",m:=0;
+ pbID:=idx; pbFn:=fn; pbSize:=0; pbMsg:=""; pbRec:="0;0;0;0";
+ pbTop("PakBench  1.0       /       "+idx+" of 36");
+ TEXTOUT_P(lbl,13,49,6,#163753);
+ TEXTOUT_P("校验数据   /   三轮计时",14,98,3,#00766A);
+ TEXTOUT_P("已完成 "+(idx-1)+" 项    差异或错误 "+pbBad,14,147,2,#34516B);
+ RECT_P(14,177,305,184,#DBE7ED,#DBE7ED);
+ RECT_P(14,177,14+IP(291*(idx-1)/36),184,#008476,#008476);
+ IF pbSave THEN
+  TEXTOUT_P("Esc 在本项结束后停止并保存",14,205,2,#34516B);
+ ELSE
+  TEXTOUT_P("上次写入或读回日志失败",14,205,2,#AD3C22);
+ END;
+ IFERR
+  IF pbVerify() THEN
+   m:=pbMeasure();
+   IF m>0 THEN status:="OK"; ELSE status:="ERR"; END;
+  END;
+ THEN status:="ERR"; pbMsg:=pbStep; END;
+ IF status<>"OK" THEN pbBad:=pbBad+1; END;
+ pbRows(0):={lbl,status,m,pbSize,pbMsg};
+ pbLog:=pbLog+lbl+";"+status+";"+pbSize+";"+pbRec+";"+pbMsg+CHAR(10);
+ pbStore("RUN");
+ RETURN GETKEY()==4;
+END;
+
+pbNum(x)
+BEGIN
+ IF x>=100 THEN RETURN STRING(ROUND(x,1)); END;
+ IF x>=1 THEN RETURN STRING(ROUND(x,2)); END;
+ RETURN STRING(ROUND(x,4));
+END;
+
+pbView()
+BEGIN
+ LOCAL pg:=1,np:=CEILING(SIZE(pbRows)/6),keyCode,i,k,y,r,rate:=0;
+ LOCAL head:={"文件头","拼接与跨页","取 4 KiB","320 x 240","规律 8 KiB","随机 8 KiB"};
+ LOCAL note:={"4 项列表    每项 4096 字节","DIFF 表示结果有差异","缓存命中 / 文件读取","仅解码  不计屏幕绘制","按 8192 字节原始数据折算","按 8192 字节原始数据折算"};
+ LOCAL unit,txt;
+ REPEAT
+  pbTop("PakBench    "+head(pg)+"     "+pg+"/"+np);
+  TEXTOUT_P(note(pg),8,34,2,#34516B);
+  RECT_P(0,54,319,73,#E3EEF5,#E3EEF5);
+  TEXTOUT_P("项目",8,55,2,#193F59);
+  unit:="ms";
+  IF rate THEN unit:="MB/s"; IF pg==4 THEN unit:="帧/秒"; END; END;
+  TEXTOUT_P(unit,137,55,2,#193F59);
+  TEXTOUT_P("校验",242,55,2,#193F59);
+  FOR i FROM 1 TO 6 DO
+   k:=6*(pg-1)+i;
+   IF k<=SIZE(pbRows) THEN
+    r:=pbRows(k); y:=54+i*20;
+    TEXTOUT_P(r(1),8,y,2,#193F59);
+    IF r(2)=="OK" THEN
+     txt:=pbNum(r(3));
+     IF rate THEN
+      IF pg==4 THEN txt:=pbNum(1000/r(3)); ELSE txt:=pbNum(r(4)/1000/r(3)); END;
+     END;
+     TEXTOUT_P(txt,137,y,2,#193F59);
+     TEXTOUT_P("OK",242,y,2,#00766A);
+    ELSE
+     TEXTOUT_P(r(2)+" "+r(5),107,y,2,#B43921);
+    END;
+   END;
+  END;
+  IF pbSave THEN
+   TEXTOUT_P("PAKLOG.s 已保存   "+SIZE(pbRows)+"/36   差异 "+pbBad,8,196,2,#00766A);
+  ELSE
+   TEXTOUT_P("PAKLOG.s 保存失败  请拍照",8,196,2,#B43921);
+  END;
+  RECT_P(0,218,319,239,#152E47,#152E47);
+  TEXTOUT_P("左右翻页   Enter 换单位   Esc 退出",8,219,2,#FFFFFF);
+  REPEAT
+   WAIT(0.03); keyCode:=GETKEY();
+  UNTIL keyCode==4 OR keyCode==7 OR keyCode==8 OR keyCode==30;
+  IF keyCode==7 THEN pg:=1+((pg+np-2) MOD np); END;
+  IF keyCode==8 THEN pg:=1+(pg MOD np); END;
+  IF keyCode==30 THEN rate:=1-rate; END;
+ UNTIL keyCode==4;
+END;
+
+START()
+BEGIN
+ LOCAL names,files,i,fn,stop,oldA,oldB;
+ pbTop("PakBench   1.0      /      HP Prime");
+ TEXTOUT_P("资源包与图片解码",12,45,5,#152E47);
+ TEXTOUT_P("01   文件头、拼接与分页读取",13,88,3,#00766A);
+ TEXTOUT_P("02   PNG / JPEG 内存解码",13,115,3,#00766A);
+ TEXTOUT_P("03   PNG 还原二进制数据",13,142,3,#00766A);
+ TEXTOUT_P("36 项    自动覆盖保存 PAKLOG.s",13,177,2,#34516B);
+ TEXTOUT_P("Enter 开始     Esc 退出",13,207,3,#152E47);
+ REPEAT
+  WAIT(0.03); i:=GETKEY();
+ UNTIL i==4 OR i==30;
+ IF i==4 THEN RETURN; END;
+ names:={"S02","S12","L06 S02","L16 S02","L06 S12","L16 S12",
+  "PlusText","WriteText","PlusNUL","WriteNUL","BitJoin","Cross",
+  "BytesLoop","FileSlice","Slice","MID","ListItem","OddSlice",
+  "PNG file","PNG mem","PNG list","JPG file","JPG mem","JPG list",
+  "Lo raw","Lo fileG","Lo memG","Lo take","Lo memS","Lo fileS",
+  "Hi raw","Hi fileG","Hi memG","Hi take","Hi memS","Hi fileS"};
+ files:={"s02.s","s12.s","l0602.pak","l1602.pak","l0612.pak","l1612.pak"};
+ pbRows:={}; pbBad:=0;
+ pbLog:="PakBench;1.0;36"+CHAR(10)+"name;status;bytes;n;t1;t2;t3;note"+CHAR(10);
+ pbStore("RUN");
+ oldA:=G8; oldB:=G9;
+ IFERR pbPage:=AFiles("s02.s"); THEN pbPage:=""; END;
+ IFERR pbPad:=AFiles("text.s"); THEN pbPad:=""; END;
+ FOR i FROM 1 TO 36 DO
+  fn:="";
+  IF i<=6 THEN fn:=files(i); END;
+  IF i>=19 AND i<=21 THEN fn:="grid.png"; END;
+  IF i>=22 AND i<=24 THEN fn:="grid.jpg"; END;
+  IF i>=25 THEN fn:="low"; END;
+  IF i>=31 THEN fn:="high"; END;
+  stop:=pbOne(i,names(i),fn);
+  IF stop THEN BREAK; END;
+ END;
+ IF SIZE(pbRows)==36 THEN pbStore("DONE"); ELSE pbStore("STOP"); END;
+ pbPage:=""; pbPad:=""; pbX:=""; pbY:=""; pbBag:={}; pbWant:="";
+ IFERR G8:=oldA; G9:=oldB; THEN DIMGROB_P(G8,1,1); DIMGROB_P(G9,1,1); END;
+ pbView();
+ pbRows:={}; pbLog:="";
+END;

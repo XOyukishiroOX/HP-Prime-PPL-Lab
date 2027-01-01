@@ -1,0 +1,28 @@
+#pragma mode( separator(.,;) integer(h32) )
+
+// Read a single 16-bit unit. Pixel coordinates start at zero.
+EXPORT ReadWord(pixelIndex)
+BEGIN
+  LOCAL old:=G8,v;
+  IF pixelIndex<0 OR pixelIndex>=4096 THEN RETURN -1; END;
+  G8:=AFiles("low.p");
+  v:=B→R(GETPIX_P(G8,pixelIndex,0));
+  G8:=old;
+  RETURN v;
+END;
+
+// CheckPage(0) uses the repetitive page. CheckPage(1) uses random data.
+EXPORT CheckPage(randomPage)
+BEGIN
+  LOCAL old:=G8,fileStem:="low",s,refData,i;
+  IF randomPage THEN fileStem:="high"; END;
+  refData:=AFiles(fileStem+".s");
+  G8:=AFiles(fileStem+".p");
+  s:=CHAR(MAKELIST(GETPIX_P(G8,i,0),i,0,4095));
+  G8:=old;
+  IF DIM(s)<>4096 OR DIM(refData)<>4096 THEN RETURN 0; END;
+  FOR i FROM 1 TO 4096 DO
+    IF s[i]<>refData[i] THEN RETURN 0; END;
+  END;
+  RETURN 1;
+END;

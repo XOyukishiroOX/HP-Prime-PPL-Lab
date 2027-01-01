@@ -1,0 +1,23 @@
+#pragma mode( separator(.,;) integer(h32) )
+
+EXPORT Overwrite()
+BEGIN
+  LOCAL src:="0123456789",dst:="abcdefghij";
+  dst(4):=src(2,5);
+  RETURN dst;
+END;
+
+// The first two return values are lengths. Check all eight units
+// on the overwrite path without calling text equality.
+EXPORT JoinBinary()
+BEGIN
+  LOCAL x,y,dst:="........",i;
+  x:=CHAR({0,65,0,66});
+  y:=CHAR({0,67,65535,68});
+  dst(1):=x;
+  dst(5):=y;
+  FOR i FROM 1 TO 4 DO
+    IF dst[i]<>x[i] OR dst[i+4]<>y[i] THEN RETURN {}; END;
+  END;
+  RETURN {DIM(x+y),DIM(dst),dst[7]};
+END;

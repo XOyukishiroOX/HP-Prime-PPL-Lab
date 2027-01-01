@@ -1,0 +1,14 @@
+* text=auto eol=lf
+*.s binary
+*.p binary
+*.pak binary
+*.png binary
+*.jpg binary
+*.bin binary
+*.hpapp binary
+*.hpappprgm binary
+*.hpprgm -text diff
+*.template binary
+*.ppl text eol=lf
+*.csv text eol=lf
+COPYING -text

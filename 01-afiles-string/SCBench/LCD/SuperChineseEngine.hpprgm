@@ -1,0 +1,348 @@
+// ===========================================================
+//  SuperChineseEngine.hpprgm —— 词典查询引擎（纯 PPL，直读 dict.bin）
+//  与 GUI（SuperChinese.hpprgm）分离，便于单独调试：
+//      sc_load(); sc_query("zhongguo")   // 返回 {{候选词...},{消费长度...}}
+// ===========================================================
+
+#pragma mode( separator(.,;) integer(h32) )
+
+// 引擎内部状态（小表缓存 + 大表偏移）
+sc_ready, sc_cnt, sc_ccnt, sc_wcnt;
+sc_syl, sc_cidx;
+sc_wioff, sc_csoff, sc_cfoff;
+sc_wwoff, sc_goff, sc_foff;
+
+// ===========================================================
+//  词典查询层（纯 PPL）：直读 dict.bin v1.0.2
+//  小表启动一次读入全局缓存；大表（词条 / 组索引 / 词码点）按音节组分块读
+// ===========================================================
+
+// 读无符号整数（AFilesB 返回 1 基列表）
+sc_u16(L, j)
+BEGIN
+    RETURN L(2 * j - 1) + L(2 * j) * 256;
+END;
+
+sc_u32(L, j)
+BEGIN
+    RETURN L(4 * j - 3) + L(4 * j - 2) * 256 + L(4 * j - 1) * 65536 + L(4 * j) * 16777216;
+END;
+
+// 前 6 字符 → 30 位打包（a-z → 1-26，空格 → 0）
+sc_pack(s)
+BEGIN
+    LOCAL p := 0, i, ch := "", c;
+    FOR i FROM 1 TO 6 DO
+        IF i <= DIM(s) THEN
+            ch := MID(s, i, 1);
+        ELSE
+            ch := " ";
+        END;
+        IF ch = " " THEN
+            c := 0;
+        ELSE
+            c := GET(ASC(ch), 1) - 96;
+        END;
+        p := BITOR(p, BITSL(c, 5 * (6 - i)));
+    END;
+    RETURN p;
+END;
+
+// 位 LCP：两个打包值的公共字符数（5 位/字符）
+sc_lcp(a, b)
+BEGIN
+    LOCAL x := BITXOR(a, b), k := 0;
+    WHILE k < 30 AND BITAND(x, BITSL(31, 25 - k)) = 0 DO
+        k := k + 5;
+    END;
+    RETURN FLOOR(k / 5);
+END;
+
+// 启动加载：header + 小表入全局缓存，计算大表偏移
+EXPORT sc_load()
+BEGIN
+    LOCAL h, base, seg, i, n;
+    IF sc_ready THEN RETURN; END;
+    h := SuperChinese.AFilesB("dict.bin", 0, 32);
+    sc_cnt := h(9) + h(10) * 256;
+    sc_ccnt := h(11) + h(12) * 256;
+    sc_wcnt := MAKELIST(0, X, 1, 8);
+    FOR i FROM 1 TO 6 DO
+        sc_wcnt(i + 1) := h(13 + 2 * (i - 1)) + h(14 + 2 * (i - 1)) * 256;
+    END;
+    base := 32;
+
+    seg := SuperChinese.AFilesB("dict.bin", base, sc_cnt * 4);          // 音节表（打包 u32）
+    sc_syl := MAKELIST(0, X, 1, sc_cnt);
+    FOR i FROM 1 TO sc_cnt DO
+        sc_syl(i) := sc_u32(seg, i);
+    END;
+    base := base + sc_cnt * 4;
+
+    seg := SuperChinese.AFilesB("dict.bin", base, sc_cnt * 2);          // 单字组起点
+    sc_cidx := MAKELIST(0, X, 1, sc_cnt);
+    FOR i FROM 1 TO sc_cnt DO
+        sc_cidx(i) := sc_u16(seg, i);
+    END;
+    base := base + sc_cnt * 2;
+
+    sc_wioff := base;                                      // 词索引表 ×6（不预计算，每层按需块读）
+    base := base + sc_cnt * 2 * 6;
+
+    sc_csoff := base;                                      // 字全局频序（不预计算）
+    base := base + sc_ccnt * 2;
+
+    sc_wwoff := MAKELIST(0, X, 1, 8);                      // 词条表偏移
+    FOR n FROM 2 TO 7 DO
+        sc_wwoff(n) := base;
+        base := base + sc_wcnt(n) * CEILING(9 * n / 8);
+    END;
+    sc_goff := MAKELIST(0, X, 1, 8);                       // 组索引表偏移
+    FOR n FROM 2 TO 7 DO
+        sc_goff(n) := base;
+        base := base + sc_wcnt(n) * 2;
+    END;
+
+    sc_cfoff := base;                                      // 字码点（不预计算）
+    base := base + sc_ccnt * 2;
+
+    sc_foff := MAKELIST(0, X, 1, 8);                       // 词码点表偏移
+    FOR n FROM 2 TO 7 DO
+        sc_foff(n) := base;
+        base := base + sc_wcnt(n) * n * 2;
+    END;
+    sc_ready := True;
+END;
+
+// 音节打包值 → 字符串（sid 为 0 基，即词条中的音节 ID）
+sc_sylstr(sid)
+BEGIN
+    LOCAL v := sc_syl(sid + 1), s := "", k, c;
+    FOR k FROM 0 TO 5 DO
+        c := BITAND(BITSR(v, 5 * (5 - k)), 31);
+        IF c = 0 THEN BREAK; END;
+        s := s + CHAR(c + 96);
+    END;
+    RETURN s;
+END;
+
+// 二分：第一个 >= p 的下标（1 基，越界返回 sc_cnt+1）
+sc_lower(p)
+BEGIN
+    LOCAL lo := 1, hi := sc_cnt, mid;
+    WHILE lo <= hi DO
+        mid := FLOOR((lo + hi) / 2);
+        IF sc_syl(mid) < p THEN lo := mid + 1; ELSE hi := mid - 1; END;
+    END;
+    RETURN lo;
+END;
+
+// 完整音节 → 下标（否则 0）
+sc_sid(py)
+BEGIN
+    LOCAL p := sc_pack(py), k;
+    k := sc_lower(p);
+    IF k <= sc_cnt AND sc_syl(k) = p THEN RETURN k; END;
+    RETURN 0;
+END;
+
+// 贪心切分长度：单次二分 + 左右邻居 LCP
+sc_cut(py)
+BEGIN
+    LOCAL p := sc_pack(py), k, best := 0, l;
+    k := sc_lower(p);
+    IF k <= sc_cnt AND sc_syl(k) = p THEN RETURN MIN(DIM(py), 6); END;
+    IF k > 1 THEN best := sc_lcp(sc_syl(k - 1), p); END;
+    IF k <= sc_cnt THEN
+        l := sc_lcp(sc_syl(k), p);
+        IF l > best THEN best := l; END;
+    END;
+    RETURN MAX(best, 1);
+END;
+
+// 贪心切分 → 片段列表
+EXPORT sc_segment(py)
+BEGIN
+    LOCAL i := 1, n := DIM(py), segs := {}, l;
+    WHILE i <= n DO
+        l := sc_cut(MID(py, i, n - i + 1));
+        segs := CONCAT(segs, {MID(py, i, l)});
+        i := i + l;
+    END;
+    RETURN segs;
+END;
+
+// 非完整首片段覆盖的音节区间（返回 {lo, hi}）
+sc_range(p)
+BEGIN
+    LOCAL lo, hi, up, t := RIGHT(p, 1);
+    lo := sc_lower(sc_pack(p));
+    up := LEFT(p, DIM(p) - 1) + CHAR(ASC(t) + 1);
+    hi := sc_lower(sc_pack(up)) - 1;
+    RETURN {lo, hi};
+END;
+
+// 单字候选：完整音节取该音节字；非完整取区间字（按全局字频序）
+EXPORT sc_chars(p)
+BEGIN
+    LOCAL out := {}, a, b, i, sid, r, tmp := {};
+    LOCAL blkf, blks;
+    sid := sc_sid(p);
+    IF sid THEN
+        a := sc_cidx(sid) + 1;
+        b := IFTE(sid < sc_cnt, sc_cidx(sid + 1), sc_ccnt);
+        IF b >= a THEN
+            blkf := SuperChinese.AFilesB("dict.bin", sc_cfoff + (a - 1) * 2, (b - a + 1) * 2);   // 字码点块
+            FOR i FROM 1 TO b - a + 1 DO
+                out := CONCAT(out, {CHAR(sc_u16(blkf, i))});
+            END;
+        END;
+        RETURN out;
+    END;
+    r := sc_range(p);
+    FOR sid FROM r(1) TO r(2) DO
+        a := sc_cidx(sid) + 1;
+        b := IFTE(sid < sc_cnt, sc_cidx(sid + 1), sc_ccnt);
+        IF b >= a THEN                                 // 跳过空音节（否则 AFilesB size=0 会崩）
+            blkf := SuperChinese.AFilesB("dict.bin", sc_cfoff + (a - 1) * 2, (b - a + 1) * 2);   // 码点块
+            blks := SuperChinese.AFilesB("dict.bin", sc_csoff + (a - 1) * 2, (b - a + 1) * 2);   // 字频序块
+            FOR i FROM 1 TO b - a + 1 DO
+                tmp := CONCAT(tmp, {sc_u16(blks, i) * 65536 + sc_u16(blkf, i)});   // 字频序 + 码点
+            END;
+        END;
+    END;
+    tmp := SORT(tmp);
+    FOR i FROM 1 TO SIZE(tmp) DO
+        out := CONCAT(out, {CHAR(BITAND(tmp(i), 65535))});
+    END;
+    RETURN out;
+END;
+
+// 从字节块中取第 k 个音节 ID（9 位，k 从 1 起）
+sc_syl9(blk, off, k)
+BEGIN
+    LOCAL bit := off * 8 + 9 * (k - 1), byte, sh, v;
+    byte := BITSR(bit, 3);
+    sh := bit - byte * 8;
+    v := blk(byte + 1);
+    IF byte + 2 <= SIZE(blk) THEN v := v + blk(byte + 2) * 256; END;
+    IF byte + 3 <= SIZE(blk) THEN v := v + blk(byte + 3) * 65536; END;
+    RETURN BITAND(BITSR(v, sh), 511);
+END;
+
+// 词条是否匹配片段序列（输入片段完整 = 精确；非完整 = 前缀）
+sc_wmatch(blk, off, l, segs)
+BEGIN
+    LOCAL j, sid, s, seg;
+    FOR j FROM 1 TO l DO
+        sid := sc_syl9(blk, off, j);
+        s := sc_sylstr(sid);
+        seg := segs(j);
+        IF sc_sid(seg) THEN
+            IF s <> seg THEN RETURN False; END;
+        ELSE
+            IF LEFT(s, DIM(seg)) <> seg THEN RETURN False; END;
+        END;
+    END;
+    RETURN True;
+END;
+
+// 词候选：返回 {词1, 消费长度1, 词2, 消费长度2, ...}
+// 每层（按词长降序）内按物理索引（词频序）排序，与参考实现一致
+EXPORT sc_words(segs)
+BEGIN
+    LOCAL n := SIZE(segs), out := {}, l, sid, lo, hi, r;
+    LOCAL a, b, cnt, rec, gi, blk, cp, k;
+    LOCAL phys, w, j, clen, s0, tmpw, wi;
+    IF n < 2 THEN RETURN {}; END;
+    s0 := segs(1);
+    IF sc_sid(s0) THEN
+        lo := sc_sid(s0); hi := lo;
+    ELSE
+        r := sc_range(s0);
+        lo := r(1); hi := r(2);
+    END;
+    FOR l FROM MIN(n, 7) DOWNTO 2 DO
+        clen := 0;
+        FOR j FROM 1 TO l DO
+            clen := clen + DIM(segs(j));
+        END;
+        rec := CEILING(9 * l / 8);
+        wi := SuperChinese.AFilesB("dict.bin", sc_wioff + (l - 2) * sc_cnt * 2, sc_cnt * 2);   // 该层 word_index
+        tmpw := {};
+        FOR sid FROM lo TO hi DO
+            a := sc_u16(wi, sid);
+            b := IFTE(sid < sc_cnt, sc_u16(wi, sid + 1), sc_wcnt(l));
+            cnt := b - a;
+            IF cnt > 0 THEN
+                gi := SuperChinese.AFilesB("dict.bin", sc_goff(l) + a * 2, cnt * 2);
+                FOR k FROM 1 TO cnt DO
+                    phys := sc_u16(gi, k);
+                    blk := SuperChinese.AFilesB("dict.bin", sc_wwoff(l) + phys * rec, rec);
+                    IF sc_wmatch(blk, 0, l, segs) THEN
+                        cp := SuperChinese.AFilesB("dict.bin", sc_foff(l) + phys * l * 2, l * 2);
+                        w := "";
+                        FOR j FROM 1 TO l DO
+                            w := w + CHAR(sc_u16(cp, j));
+                        END;
+                        tmpw := CONCAT(tmpw, {"" + (65536 + phys) + w});   // 物理索引定长前缀 → 可排序
+                    END;
+                END;
+            END;
+        END;
+        tmpw := SORT(tmpw);
+        FOR k FROM 1 TO SIZE(tmpw) DO
+            out := CONCAT(out, {MID(tmpw(k), 6, DIM(tmpw(k)) - 5), clen});   // 跳过 5 位定长物理索引
+        END;
+    END;
+    RETURN out;
+END;
+
+// 查询主入口：返回 {{候选词...}, {消费长度...}}（供 GUI 调用，亦便于单独调试）
+EXPORT sc_query(py)
+BEGIN
+    LOCAL segs, ws, cs, i, words := {}, lens := {};
+    sc_load();
+    IF DIM(py) = 0 THEN RETURN {{}, {}}; END;
+    IF INSTRING(py, " ") > 0 THEN                            // 空格强制切分
+        segs := sc_split(py);
+        IF SIZE(segs) = 0 THEN RETURN {{}, {}}; END;
+    ELSE
+        segs := sc_segment(py);
+    END;
+    IF SIZE(segs) = 0 THEN RETURN {{}, {}}; END;
+    ws := sc_words(segs);
+    i := 1;
+    WHILE i < SIZE(ws) DO
+        words := CONCAT(words, {ws(i)});
+        lens := CONCAT(lens, {ws(i + 1)});
+        i := i + 2;
+    END;
+    cs := sc_chars(segs(1));
+    FOR i FROM 1 TO SIZE(cs) DO
+        words := CONCAT(words, {cs(i)});
+        lens := CONCAT(lens, {DIM(segs(1))});
+    END;
+    RETURN {words, lens};
+END;
+
+// 空格切分：每个 token 必须是完整音节，否则返回 {}
+sc_split(py)
+BEGIN
+    LOCAL toks := {}, cur := "", i, ch, segs := {}, t;
+    FOR i FROM 1 TO DIM(py) DO
+        ch := MID(py, i, 1);
+        IF ch = " " THEN
+            IF DIM(cur) > 0 THEN toks := CONCAT(toks, {cur}); cur := ""; END;
+        ELSE
+            cur := cur + ch;
+        END;
+    END;
+    IF DIM(cur) > 0 THEN toks := CONCAT(toks, {cur}); END;
+    FOR i FROM 1 TO SIZE(toks) DO
+        t := toks(i);
+        IF sc_sid(t) = 0 THEN RETURN {}; END;
+        segs := CONCAT(segs, {t});
+    END;
+    RETURN segs;
+END;
