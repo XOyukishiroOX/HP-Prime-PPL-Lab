@@ -1,6 +1,6 @@
 # 04 · 从内存解码 PNG 和 JPEG
 
-[上一节](../03-afiles-list/) 把图片文件装进了 List。现在已经能拿到第几张图的所有字节了，能不能直接把它交给 GROB，省去先写一份临时文件再读回来的过程？
+[上一节](../03-afiles-list/) 把图片文件装进了 List。取出其中一项，手里已经有了整张图的文件内容，能不能直接交给 GROB 解码，省去写临时文件再读回来的过程？
 
 先拿现成的 [pics.pak](pics.pak) 试一下，计算器上只要传这一个数据文件。它的第一项是 PNG，第二项是 JPEG，下面几行把它们分别解到 G1 和 G2，最后画的是第一张。
 
@@ -44,7 +44,10 @@ python pack.py image 04-image-decode/grid.jpg -o photo.s
 
 [PakBench](https://raw.githubusercontent.com/XOyukishiroOX/HP-Prime-PPL-Lab/main/03-afiles-list/PakBench/PakBench.hpappdir.zip) 分别测了直接读图片文件、解码预先读好的 String、从已载入的 List 取一项再解码。[测试程序](../03-afiles-list/PakBench/PakBench.ppl) 把结果放在 G8，G9 里留一份直接读文件的结果。除了尺寸和两个色块，还比对了 17×13 个采样点。JPEG 有损，比较时两边用的是同一份 JPEG。
 
-|---- 8 字节标记 -----|  |-- JPEG 文件 ...
+| 320×240 测试图 | 直接读取图片文件 | 已读入的 String | 已读入的 List 取图 |
+| --- | ---: | ---: | ---: |
+| PNG | 78 ms | 84 ms | 84 ms |
+| JPEG | 71.5 ms | 67.5 ms | 67.5 ms |
 
 JPEG 从内存解码比直接读文件少花 4 ms，PNG 反而多用 6 ms。两种格式下，从列表取图和直接用内存里的 String 测出来的中位数都一样。这张图上，打包最实用的地方是能按编号取图，少管一堆小文件。
 
