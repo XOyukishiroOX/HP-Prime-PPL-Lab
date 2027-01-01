@@ -1,19 +1,19 @@
 # 05 · 用一行 PNG 保存 4096 个 16 位数
 
-把 [low.p](low.p)、[low.s](low.s)、[high.p](high.p)、[high.s](high.s) 和 [demo.ppl](demo.ppl) 配合使用。将四个数据文件传进空白应用目录，代码放到 Main 并检查。
+这里有两组文件，名字里带 `low` 的那组有重复规律，`high` 那组基本是随机数。每组的 `.s` 和 `.p` 装的是同样的 4096 个数，前者直接存 String，后者先压成 PNG。把 [low.p](low.p)、[low.s](low.s)、[high.p](high.p)、[high.s](high.s) 放进空白应用目录，[demo.ppl](demo.ppl) 贴进 Main，检查后就能试了。
 
 - `ReadWord(0)` 和 `ReadWord(1)` 分别取第一个、第二个像素，预期为 0 和 65535。示例每次调用会重新读图，连续查值时只需读一次。
 - `CheckPage(0)` 检查规律页，`CheckPage(1)` 检查伪随机页。每次比较 4096 个单元，全部相同返回 1。
 
 ## 如何映射
 
-假设原始数据按小端序排列，前两个字节为 `2D 4E`。写入 RGB 像素时依次填 `00 4E 2D`，解码后像素值就是 `0x4E2D`。读取一个值用 `GETPIX_P(G8,i,0)`，需要普通实数时可再用 `B→R`。像素坐标从 0 开始，String 下标从 1 开始。
+拿“中”字试一下。按小端序存下来是 `2D 4E`，写到 RGB 里就得把这两个字节掉个头，前面再补个零，变成 `00 4E 2D`。用 `GETPIX_P(G8,i,0)` 读回来正好是 `0x4E2D`，需要普通实数时可以再用 `B→R`。记得像素坐标从 0 开始，String 下标从 1 开始。
 
 要恢复整页，用 `CHAR(MAKELIST(GETPIX_P(G8,i,0),i,0,4095))`。这个表达式针对宽 4096 的样本，更短的页应把终点换成宽度减一。
 
 ## 自己打包
 
-下面从示例的原始 String 文件中去掉 8 字节头和 2 字节尾，取回 8192 字节，再分别生成两种封装。自己的二进制原文可以直接从第三行开始。
+如果你手头已经有原始数据，把它存成 `page.bin` 就可以跳过第二行了。第二行是给想用现成样本试一下的朋友准备的，把 `low.s` 的 8 字节头和 2 字节尾去掉，就拿到了原来的 8192 字节。
 
 ```sh
 python -m pip install Pillow==10.4.0
@@ -31,4 +31,6 @@ python pack.py words page.bin -o page.p
 | low，重复规律 | 8202 B | 276 B | 5.632 ms | 215 ms |
 | high，固定种子伪随机 | 8202 B | 9760 B | 63 ms | 228 ms |
 
-规律页的压缩效果很好，伪随机页反而变大。拿到 GROB 后如果只需要个别像素，可以省去整页转回 String 的循环。以本次 G1 真机数据为例，单这一步就要 174 至 175 ms。[原始结果与各阶段耗时](../RESULTS.md#pakbench)
+同样是 8 KiB，一份压完只剩 276 字节，另一份居然比原来还大。更费时间的是把 4096 个像素取回来再拼成 String，光这一步就用了 174 至 175 ms。如果只是查其中几个数，留在 GROB 里直接取就好了。
+
+[各阶段耗时](../RESULTS.md#pakbench) · 下载 [PakBench](https://raw.githubusercontent.com/XOyukishiroOX/HP-Prime-PPL-Lab/main/03-afiles-list/PakBench/PakBench.hpappdir.zip) 自己测

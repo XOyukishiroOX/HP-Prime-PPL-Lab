@@ -1,17 +1,21 @@
 # PakBench 1.0
 
-[PakBench.ppl](PakBench.ppl) 是完整的纯 PPL 测速程序。[build.py](build.py) 根据固定的字节序列、测试图和伪随机种子生成样本，校验对象头、顺序、图片和 PNG 数据页，最后生成一个应用目录和 ZIP。
+**[下载 PakBench.hpappdir.zip](https://raw.githubusercontent.com/XOyukishiroOX/HP-Prime-PPL-Lab/main/03-afiles-list/PakBench/PakBench.hpappdir.zip)**，解压后用连接工具传入整个 `PakBench.hpappdir` 文件夹，打开按 Enter 就能跑。跑完用左右键翻页，Enter 换单位，Esc 退出。
 
-## 复现构建
+如果第二页有一行 `PlusNUL` 显示 `DIFF`，先看看后面是不是 `len 0/4096`。我这台 G1 也碰到了，两段开头都是零的数据用加号拼起来，结果一个单元都没留下。[这个实验的几种写法](../../02-string-overwrite/)
 
-在本目录运行下列命令。
+想看具体怎么测的，翻 [PakBench.ppl](PakBench.ppl) 就行。测试图、随机数和各种文件头都由 [build.py](build.py) 生成，伪随机种子固定，方便换台机器用同一组数据再跑一遍。
+
+## 想自己改程序的话
+
+在本目录跑下面两行，生成的应用和 ZIP 都在 `dist/`，不会覆盖旁边放好的下载包。
 
 ```sh
 python -m pip install Pillow==10.4.0
 python build.py --compiled
 ```
 
-`templates/` 是空白应用和 Main 容器。`--compiled` 仅在 `evidence/PakBench.hpappprgm` 内含的源码与当前文件一致时生效。修改源码后可运行 `python build.py` 制作源码包，再在计算器上检查 Main。构建产物在 `dist/` 下。
+`templates/` 里是空白应用和 Main 模板。加上 `--compiled` 会先核对 `evidence/PakBench.hpappprgm` 里的源码。改过程序的话，直接跑 `python build.py`，传到计算器上再检查 Main 就行。
 
 ## 日志对照
 
@@ -28,6 +32,8 @@ python build.py --compiled
 | Lo / Hi 的 raw、fileG、memG | 读原始 String、读 PNG 封装文件到 GROB、从内存 PNG 到 GROB |
 | take、memS、fileS | 预解码图转回 String、从内存 PNG 到 String、从封装文件到 String |
 
-每项先校验，失败则跳过计时。`DIFF` 表示内容或长度不符，`ERR` 记录出错环节。每项结束后保存并读回核对 `PAKLOG.s`。末行中 `RUN` 为运行中，`STOP` 为手动提前结束，`DONE` 为全部执行完毕。日志每行依次是名称、状态、字节数、每轮次数、三轮总毫秒、备注。图片项目字节数填零，按每秒解码次数报告。
+每项先核对结果，对不上就跳过计时，接着跑下一项。`DIFF` 表示内容或长度有差异，`ERR` 后面会写出错的步骤。每测完一项都会把 `PAKLOG.s` 存一次再读回来核对。中途想停可以按 Esc，等当前项目结束就好。
 
-[真机日志](../PAKLOG.s) 与 [复算结果](../../RESULTS.md#pakbench) 中保留了 PlusNUL 的 `len 0/4096`，可与 [二进制拼接示例](../../02-string-overwrite/) 对照。
+日志末行的 `RUN` 表示当时还在跑，`STOP` 是中途退出，`DONE` 是全部跑完。每行依次记了名称、状态、字节数、每轮次数、三轮各自的总毫秒和备注。图片那几项的字节数填零，用每秒解码次数表示速度。
+
+[真机日志](../PAKLOG.s) · [复算结果](../../RESULTS.md#pakbench)
